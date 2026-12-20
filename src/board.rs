@@ -140,6 +140,30 @@ impl Board {
         self.occupied() + self.bits(self.turn)
     }
 
+    /// Reflect the board horizontally while preserving turn and outcome.
+    pub const fn mirrored(&self) -> Self {
+        Self {
+            pieces: [mirror_columns(self.pieces[0]), mirror_columns(self.pieces[1])],
+            count: self.count,
+            turn: self.turn,
+            outcome: self.outcome,
+        }
+    }
+
+    /// Return the smaller of the direct and reflected keys, and whether the
+    /// key uses the reflected orientation. Cached columns must be reflected
+    /// back when the second value is true.
+    pub const fn canonical_position_key(&self) -> (u64, bool) {
+        let direct = self.position_key();
+        let reflected = mirror_columns(direct);
+
+        if reflected < direct {
+            (reflected, true)
+        } else {
+            (direct, false)
+        }
+    }
+
     pub(crate) const fn bits(&self, player: Player) -> u64 {
         self.pieces[player.index()]
     }
@@ -147,6 +171,22 @@ impl Board {
     const fn occupied(&self) -> u64 {
         self.pieces[0] | self.pieces[1]
     }
+}
+
+/// Reverse the seven column lanes, including their sentinel bits. Position
+/// keys can use all seven bits per lane, even though a piece occupies six.
+const fn mirror_columns(bits: u64) -> u64 {
+    let mask = (1u64 << STRIDE) - 1;
+    let mut reflected = 0;
+    let mut column = 0;
+
+    while column < WIDTH {
+        let lane = (bits >> (column * STRIDE)) & mask;
+        reflected |= lane << ((WIDTH - 1 - column) * STRIDE);
+        column += 1;
+    }
+
+    reflected
 }
 
 fn has_four(bits: u64) -> bool {

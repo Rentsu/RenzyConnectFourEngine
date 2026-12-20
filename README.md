@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 006
+## Build 007
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -10,8 +10,9 @@ An independent four-in-a-row engine written in Rust.
 - Center-first move ordering and immediate-win priority
 - Bitboard threat masks and safe-move pruning for depth ≥ 2
 - Lazy child generation
-- Benchmark against the pinned Build 002 commit
+- Benchmark against the pinned Build 006 commit
 - Exact position keys and a bounded transposition table
+- Canonical mirror keys with orientation-aware cached moves
 - Exact, lower and upper score bounds with cache collision verification
 - Iterative deepening with a shared node budget and legal fallback
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
@@ -96,7 +97,7 @@ cargo test
 cargo build --release
 ```
 
-Build 006 is a depth-limited engine, not a perfect solver. Endgame solving and Android bindings are planned for later builds.
+Build 007 is a depth-limited engine, not a perfect solver. Endgame solving and Android bindings are planned for later builds.
 
 ## Benchmark
 
@@ -105,11 +106,22 @@ cargo run --release --example benchmark
 ```
 
 The benchmark reports searched nodes, scores, selected columns, and elapsed microseconds for five fixed positions at depth 8. CI compares scores and aggregate node count against the pinned Build 002 commit. Times vary by machine. The adaptive benchmark compares completed depth, score,
-and total nodes against the pinned Build 005 commit.
+and total nodes against the pinned Build 006 commit.
 
 ```sh
 cargo run --release --example adaptive_benchmark
 ```
+
+## Mirror symmetry
+
+`Board::position_key()` retains its exact, orientation-specific encoding.
+`Board::canonical_position_key()` returns a shared key for mirrored boards
+along with a reflection flag. Cached columns are stored in canonical orientation
+and converted back before being used for move ordering. `Board::mirrored()`
+returns a reflected copy without changing the turn, outcome or move count.
+
+Equally scored moves may differ between mirrored positions; their scores remain
+equivalent. The cache is still per search, not persistent across turns.
 
 ## Cache diagnostics
 

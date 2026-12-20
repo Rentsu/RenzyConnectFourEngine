@@ -322,7 +322,7 @@ impl SearchContext {
             Outcome::Ongoing => {}
         }
 
-        let key = board.position_key();
+        let (key, reflected) = board.canonical_position_key();
 
         if let Some(score) = self.table.probe(key, depth, alpha, beta) {
             return Some(score);
@@ -338,7 +338,9 @@ impl SearchContext {
         let mut best = -INF;
         let mut best_column = None;
         let preferred = if self.limit.is_some() {
-            self.table.move_hint(key, depth)
+            self.table
+                .move_hint(key, depth)
+                .map(|column| orient_column(column, reflected))
         } else {
             None
         };
@@ -378,8 +380,18 @@ impl SearchContext {
             Bound::Exact
         };
 
-        self.table.store(key, depth, best, bound, best_column);
+        let canonical_column = best_column.map(|column| orient_column(column, reflected));
+        self.table.store(key, depth, best, bound, canonical_column);
         Some(best)
+    }
+}
+
+/// Reflection is its own inverse: convert to or from the canonical orientation.
+const fn orient_column(column: usize, reflected: bool) -> usize {
+    if reflected {
+        WIDTH - 1 - column
+    } else {
+        column
     }
 }
 
@@ -544,6 +556,32 @@ const fn windows() -> [u64; 69] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflected_positions_share_cached_score_and_move() {
+        let mut board = Board::new();
+        for column in [0, 1, 0, 1, 0, 2] {
+            board.play(column).unwrap();
+        }
+        let mirror = board.mirrored();
+        let (key, reflected) = board.canonical_position_key();
+        let (mirror_key, mirror_reflected) = mirror.canonical_position_key();
+        assert_eq!(key, mirror_key);
+        assert_ne!(reflected, mirror_reflected);
+
+        let mut context =
+            SearchContext::new(DEFAULT_CACHE, Some(10_000), SearchOptions::default());
+        let score = context.negamax(&board, 4, 0, -INF, INF).unwrap();
+        let cached = context.table.move_hint(key, 4).unwrap();
+        assert_eq!(orient_column(cached, reflected), 0);
+        assert_eq!(orient_column(cached, mirror_reflected), 6);
+
+        let nodes = context.nodes;
+        let hits = context.table.hits;
+        assert_eq!(context.negamax(&mirror, 4, 0, -INF, INF), Some(score));
+        assert_eq!(context.nodes, nodes + 1);
+        assert_eq!(context.table.hits, hits + 1);
+    }
 
     #[test]
     fn cutoff_heuristics_prioritize_moves_without_overriding_pv() {
