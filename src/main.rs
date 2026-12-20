@@ -82,7 +82,9 @@ fn play(depth: u8) -> io::Result<()> {
                 println!("Column is full. Try another.");
             }
         } else if let Some(result) = best_move(&board, depth) {
-            board.play(result.column).expect("engine returned a legal move");
+            board
+                .play(result.column)
+                .expect("engine returned a legal move");
             println!(
                 "Engine: column {} | score {} | {} nodes",
                 result.column + 1,
