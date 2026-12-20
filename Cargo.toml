@@ -1,0 +1,13 @@
+[package]
+name = "renzy-connect-four"
+version = "0.1.0"
+edition = "2021"
+description = "A standalone four-in-a-row engine"
+
+[lib]
+name = "renzy_connect_four"
+path = "src/lib.rs"
+
+[profile.release]
+lto = true
+codegen-units = 1
