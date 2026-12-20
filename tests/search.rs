@@ -11,9 +11,7 @@ fn position(moves: &[usize]) -> Board {
 #[test]
 fn finds_immediate_wins_for_both_players() {
     assert_eq!(
-        best_move(&position(&[0, 1, 0, 1, 0, 2]), 1)
-            .unwrap()
-            .column,
+        best_move(&position(&[0, 1, 0, 1, 0, 2]), 1).unwrap().column,
         0
     );
     assert_eq!(
