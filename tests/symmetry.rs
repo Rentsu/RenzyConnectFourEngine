@@ -21,7 +21,10 @@ fn reflection_preserves_board_state_and_cells() {
 
     for column in 0..WIDTH {
         for row in 0..HEIGHT {
-            assert_eq!(board.cell(column, row), mirror.cell(WIDTH - 1 - column, row));
+            assert_eq!(
+                board.cell(column, row),
+                mirror.cell(WIDTH - 1 - column, row)
+            );
         }
     }
 }
@@ -43,7 +46,10 @@ fn canonical_keys_preserve_sentinel_bits_in_full_columns() {
 fn symmetric_positions_keep_the_direct_orientation() {
     let board = position(&[3, 3, 3, 3]);
     assert_eq!(board, board.mirrored());
-    assert_eq!(board.canonical_position_key(), (board.position_key(), false));
+    assert_eq!(
+        board.canonical_position_key(),
+        (board.position_key(), false)
+    );
 }
 
 #[test]

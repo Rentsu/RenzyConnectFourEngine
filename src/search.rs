@@ -569,8 +569,7 @@ mod tests {
         assert_eq!(key, mirror_key);
         assert_ne!(reflected, mirror_reflected);
 
-        let mut context =
-            SearchContext::new(DEFAULT_CACHE, Some(10_000), SearchOptions::default());
+        let mut context = SearchContext::new(DEFAULT_CACHE, Some(10_000), SearchOptions::default());
         let score = context.negamax(&board, 4, 0, -INF, INF).unwrap();
         let cached = context.table.move_hint(key, 4).unwrap();
         assert_eq!(orient_column(cached, reflected), 0);

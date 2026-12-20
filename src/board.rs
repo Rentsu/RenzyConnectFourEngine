@@ -143,7 +143,10 @@ impl Board {
     /// Reflect the board horizontally while preserving turn and outcome.
     pub const fn mirrored(&self) -> Self {
         Self {
-            pieces: [mirror_columns(self.pieces[0]), mirror_columns(self.pieces[1])],
+            pieces: [
+                mirror_columns(self.pieces[0]),
+                mirror_columns(self.pieces[1]),
+            ],
             count: self.count,
             turn: self.turn,
             outcome: self.outcome,
