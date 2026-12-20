@@ -51,3 +51,29 @@ jobs:
           assert after < before, "aggregate search node count did not improve"
           print(f"TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
           PY
+      - name: Adaptive benchmark against Build 004
+        shell: bash
+        run: |
+          baseline=$(mktemp -d)
+          git archive 3c1f1ba4fa3298b72a35fe5852b5bbfd8236341f | tar -x -C "$baseline"
+          cp examples/adaptive_benchmark.rs "$baseline/examples/"
+          cargo +stable run --quiet --release --example adaptive_benchmark --manifest-path "$baseline/Cargo.toml" | tee adaptive-old.csv
+          cargo +stable run --quiet --release --example adaptive_benchmark | tee adaptive-new.csv
+          python3 - <<'PY'
+          import csv
+          def read(path):
+              with open(path) as f:
+                  return {row["position"]: row for row in csv.DictReader(f)}
+          old, new = read("adaptive-old.csv"), read("adaptive-new.csv")
+          assert old.keys() == new.keys()
+          before = after = 0
+          for name in old:
+              a, b = old[name], new[name]
+              assert a["depth"] == b["depth"], f"{name}: completed depth changed"
+              assert a["score"] == b["score"], f"{name}: score changed"
+              n1, n2 = int(a["nodes"]), int(b["nodes"])
+              before += n1
+              after += n2
+              print(f"{name}: {n1} -> {n2} nodes")
+          print(f"ADAPTIVE TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
+          PY

@@ -93,3 +93,53 @@ fn terminal_board_returns_none() {
     let board = position(&[0, 1, 0, 1, 0, 1, 0]);
     assert!(search_adaptive(&board, Difficulty::Master.limits()).is_none());
 }
+
+#[test]
+fn adaptive_scores_match_full_window_for_multiple_positions() {
+    let cases: &[&[usize]] = &[
+        &[],
+        &[3, 2, 3, 4, 2, 4, 1, 5],
+        &[6, 0, 6, 0, 5, 0],
+        &[5, 0, 1, 1, 4, 5, 3],
+        &[3, 3, 2, 2, 4, 4, 3, 3, 2, 2, 4, 4],
+    ];
+
+    for moves in cases {
+        let board = position(moves);
+        let report = search_adaptive(
+            &board,
+            SearchLimits {
+                max_depth: 8,
+                node_budget: 1_000_000,
+                cache_entries: 65_536,
+            },
+        )
+        .unwrap();
+        let fixed = best_move(&board, report.completed_depth).unwrap();
+        assert_eq!(report.result.score, fixed.score, "{moves:?}");
+        assert!(board.can_play(report.result.column));
+        assert!(!report.budget_exhausted);
+    }
+}
+
+#[test]
+fn interrupted_iterations_never_publish_a_bound() {
+    let board = position(&[3, 2, 3, 4, 2, 4]);
+    for budget in [1, 7, 32, 128, 512, 2_048] {
+        let report = search_adaptive(
+            &board,
+            SearchLimits {
+                max_depth: 8,
+                node_budget: budget,
+                cache_entries: 256,
+            },
+        )
+        .unwrap();
+        assert!(report.total_nodes <= budget);
+        assert!(board.can_play(report.result.column));
+        if report.completed_depth > 0 {
+            let fixed = best_move(&board, report.completed_depth).unwrap();
+            assert_eq!(report.result.score, fixed.score, "budget {budget}");
+        }
+    }
+}

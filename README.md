@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 004
+## Build 005
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -14,6 +14,8 @@ An independent four-in-a-row engine written in Rust.
 - Exact position keys and a bounded transposition table
 - Exact, lower and upper score bounds with cache collision verification
 - Iterative deepening with a shared node budget and legal fallback
+- Previous principal move and transposition-table move hints in adaptive search
+- Aspiration windows with full-window retry on failure
 - Five named difficulty levels
 - Human vs. engine terminal game
 - No third-party Rust dependencies
@@ -61,7 +63,9 @@ println!("Depth {}, {} total nodes", report.completed_depth, report.total_nodes)
 A budget interruption keeps the last fully completed iteration. If none finishes,
 the engine returns a legal tactical fallback with depth zero and an unknown score
 represented by zero. `result.nodes` counts the selected iteration only;
-`total_nodes` counts all iterations, including interrupted work.
+`total_nodes` counts all iterations, including interrupted work. An aspiration
+retry is charged to the same budget; `aspiration_researches` reports how many
+narrow windows required a retry. Fixed-depth search retains its original ordering.
 
 ## Checks
 
@@ -72,7 +76,7 @@ cargo test
 cargo build --release
 ```
 
-Build 004 is a depth-limited engine, not a perfect solver. Endgame solving and Android bindings are planned for later builds.
+Build 005 is a depth-limited engine, not a perfect solver. Endgame solving and Android bindings are planned for later builds.
 
 ## Benchmark
 
@@ -80,7 +84,12 @@ Build 004 is a depth-limited engine, not a perfect solver. Endgame solving and A
 cargo run --release --example benchmark
 ```
 
-The benchmark reports searched nodes, scores, selected columns, and elapsed microseconds for five fixed positions at depth 8. CI compares scores and aggregate node count against the pinned Build 002 commit. Times vary by machine.
+The benchmark reports searched nodes, scores, selected columns, and elapsed microseconds for five fixed positions at depth 8. CI compares scores and aggregate node count against the pinned Build 002 commit. Times vary by machine. The adaptive benchmark compares completed depth, score,
+and total nodes against the pinned Build 004 commit.
+
+```sh
+cargo run --release --example adaptive_benchmark
+```
 
 ## Cache diagnostics
 

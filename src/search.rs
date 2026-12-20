@@ -6,6 +6,7 @@ use crate::{Board, Outcome, HEIGHT, WIDTH};
 const ORDER: [usize; WIDTH] = [3, 2, 4, 1, 5, 0, 6];
 const WIN: i32 = 100_000;
 const INF: i32 = WIN + 1;
+const ASPIRATION: i32 = 96;
 const WINDOWS: [u64; 69] = windows();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,8 @@ pub struct AdaptiveReport {
     pub completed_depth: u8,
     pub total_nodes: u64,
     pub budget_exhausted: bool,
+    /// Number of narrow-window searches that required a full-window retry.
+    pub aspiration_researches: u64,
 }
 
 const DEFAULT_CACHE: usize = 65_536;
@@ -60,8 +63,9 @@ pub fn search_with_cache(board: &Board, depth: u8, capacity: usize) -> Option<Se
         table: Table::new(capacity),
         nodes: 0,
         limit: None,
+        use_move_hints: false,
     };
-    let result = search_depth(board, depth, &mut context)?;
+    let result = search_depth(board, depth, &mut context, None, -INF, INF)?;
     Some(SearchReport {
         result,
         cache_hits: context.table.hits,
@@ -77,7 +81,7 @@ pub fn search_adaptive(board: &Board, limits: SearchLimits) -> Option<AdaptiveRe
         return None;
     }
 
-    let (column, _) = children(board, 2).next()?;
+    let (column, _) = children(board, 2, None).next()?;
     let mut result = SearchResult {
         column,
         score: 0,
@@ -85,15 +89,37 @@ pub fn search_adaptive(board: &Board, limits: SearchLimits) -> Option<AdaptiveRe
     };
     let mut completed_depth = 0;
     let mut budget_exhausted = false;
+    let mut aspiration_researches = 0;
     let mut context = SearchContext {
         table: Table::new(limits.cache_entries),
         nodes: 0,
         limit: Some(limits.node_budget),
+        use_move_hints: true,
     };
 
     for depth in 1..=limits.max_depth.clamp(1, 10) {
-        match search_depth(board, depth, &mut context) {
-            Some(next) => {
+        let start_nodes = context.nodes;
+        let preferred = (completed_depth != 0).then_some(result.column);
+        let (alpha, beta) = if completed_depth >= 2 {
+            (
+                (result.score - ASPIRATION).max(-INF),
+                (result.score + ASPIRATION).min(INF),
+            )
+        } else {
+            (-INF, INF)
+        };
+        let mut attempt = search_depth(board, depth, &mut context, preferred, alpha, beta);
+
+        if let Some(narrow) = attempt {
+            if narrow.score <= alpha || narrow.score >= beta {
+                aspiration_researches += 1;
+                attempt = search_depth(board, depth, &mut context, Some(narrow.column), -INF, INF);
+            }
+        }
+
+        match attempt {
+            Some(mut next) => {
+                next.nodes = context.nodes - start_nodes;
                 result = next;
                 completed_depth = depth;
                 if result.score.abs() >= WIN - (WIDTH * HEIGHT) as i32 {
@@ -112,30 +138,40 @@ pub fn search_adaptive(board: &Board, limits: SearchLimits) -> Option<AdaptiveRe
         completed_depth,
         total_nodes: context.nodes,
         budget_exhausted,
+        aspiration_researches,
     })
 }
 
-fn search_depth(board: &Board, depth: u8, context: &mut SearchContext) -> Option<SearchResult> {
+fn search_depth(
+    board: &Board,
+    depth: u8,
+    context: &mut SearchContext,
+    preferred: Option<usize>,
+    mut alpha: i32,
+    beta: i32,
+) -> Option<SearchResult> {
     let start_nodes = context.nodes;
     let mut best = None;
-    let mut alpha = -INF;
+    let mut best_score = -INF;
 
-    for (column, child) in children(board, depth) {
-        let score = -context.negamax(&child, depth - 1, 1, -INF, -alpha)?;
+    for (column, child) in children(board, depth, preferred) {
+        let score = -context.negamax(&child, depth - 1, 1, -beta, -alpha)?;
 
-        if score > alpha {
-            alpha = score;
+        if score > best_score {
+            best_score = score;
             best = Some(column);
         }
 
-        if score == WIN - 1 {
+        alpha = alpha.max(score);
+
+        if alpha >= beta || score == WIN - 1 {
             break;
         }
     }
 
     best.map(|column| SearchResult {
         column,
-        score: alpha,
+        score: best_score,
         nodes: context.nodes - start_nodes,
     })
 }
@@ -144,6 +180,7 @@ struct SearchContext {
     table: Table,
     nodes: u64,
     limit: Option<u64>,
+    use_move_hints: bool,
 }
 
 impl SearchContext {
@@ -181,16 +218,25 @@ impl SearchContext {
 
         if depth == 0 {
             let score = evaluate(board);
-            self.table.store(key, depth, score, Bound::Exact);
+            self.table.store(key, depth, score, Bound::Exact, None);
             return Some(score);
         }
 
         let original_alpha = alpha;
         let mut best = -INF;
+        let mut best_column = None;
+        let preferred = if self.use_move_hints {
+            self.table.move_hint(key)
+        } else {
+            None
+        };
 
-        for (_, child) in children(board, depth) {
+        for (column, child) in children(board, depth, preferred) {
             let score = -self.negamax(&child, depth - 1, ply + 1, -beta, -alpha)?;
-            best = best.max(score);
+            if score > best {
+                best = score;
+                best_column = Some(column);
+            }
             alpha = alpha.max(score);
 
             if alpha >= beta || best == WIN - ply - 1 {
@@ -206,14 +252,18 @@ impl SearchContext {
             Bound::Exact
         };
 
-        self.table.store(key, depth, best, bound);
+        self.table.store(key, depth, best, bound, best_column);
         Some(best)
     }
 }
 
 /// Generate only tactically relevant moves when the search can see the reply.
 /// At depth one, preserve the original static evaluation behavior.
-fn children(board: &Board, depth: u8) -> impl Iterator<Item = (usize, Board)> + '_ {
+fn children(
+    board: &Board,
+    depth: u8,
+    preferred: Option<usize>,
+) -> impl Iterator<Item = (usize, Board)> + '_ {
     const BOTTOM: u64 = 0x40810204081;
     const PLAYABLE: u64 = BOTTOM * ((1u64 << HEIGHT) - 1);
 
@@ -250,7 +300,12 @@ fn children(board: &Board, depth: u8) -> impl Iterator<Item = (usize, Board)> + 
         candidates = first_column_bit(candidates);
     }
 
-    ORDER.into_iter().filter_map(move |column| {
+    let mut order = ORDER;
+    if let Some(index) = preferred.and_then(|column| order.iter().position(|&c| c == column)) {
+        order[..=index].rotate_right(1);
+    }
+
+    order.into_iter().filter_map(move |column| {
         let mask = ((1u64 << HEIGHT) - 1) << (column * (HEIGHT + 1));
 
         if candidates & mask == 0 {
@@ -363,4 +418,30 @@ const fn windows() -> [u64; 69] {
     }
 
     masks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_window_failures_can_be_researched_exactly() {
+        let board = Board::new();
+        let expected = best_move(&board, 4).unwrap();
+        let mut context = SearchContext {
+            table: Table::new(DEFAULT_CACHE),
+            nodes: 0,
+            limit: None,
+            use_move_hints: true,
+        };
+
+        let score = expected.score;
+        let low = search_depth(&board, 4, &mut context, None, score + 1, score + 2).unwrap();
+        assert!(low.score <= score + 1);
+        let high = search_depth(&board, 4, &mut context, None, score - 2, score - 1).unwrap();
+        assert!(high.score >= score - 1);
+
+        let exact = search_depth(&board, 4, &mut context, Some(high.column), -INF, INF).unwrap();
+        assert_eq!(exact.score, expected.score);
+    }
 }

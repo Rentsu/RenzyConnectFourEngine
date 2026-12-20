@@ -14,6 +14,7 @@ struct Entry {
     score: i32,
     depth: u8,
     bound: Bound,
+    best_column: u8,
 }
 
 impl Entry {
@@ -22,6 +23,7 @@ impl Entry {
         score: 0,
         depth: 0,
         bound: Bound::Empty,
+        best_column: 7,
     };
 }
 
@@ -81,7 +83,25 @@ impl Table {
         }
     }
 
-    pub fn store(&mut self, key: u64, depth: u8, score: i32, bound: Bound) {
+    /// A shallower entry can suggest a move, but cannot supply a score.
+    pub fn move_hint(&self, key: u64) -> Option<usize> {
+        if self.entries.is_empty() {
+            return None;
+        }
+
+        let entry = self.entries[self.index(key)];
+        (entry.bound != Bound::Empty && entry.key == key && entry.best_column < 7)
+            .then_some(usize::from(entry.best_column))
+    }
+
+    pub fn store(
+        &mut self,
+        key: u64,
+        depth: u8,
+        score: i32,
+        bound: Bound,
+        best_column: Option<usize>,
+    ) {
         if self.entries.is_empty() {
             return;
         }
@@ -103,6 +123,28 @@ impl Table {
             score,
             depth,
             bound,
+            best_column: best_column.map_or(7, |column| column as u8),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shallow_move_hint_does_not_supply_deeper_score() {
+        let mut table = Table::new(1);
+        table.store(10, 2, 25, Bound::Exact, Some(3));
+        assert_eq!(table.move_hint(10), Some(3));
+        assert_eq!(table.probe(10, 3, -100, 100), None);
+        assert_eq!(table.move_hint(11), None);
+    }
+
+    #[test]
+    fn disabled_table_has_no_move_hint() {
+        let mut table = Table::new(0);
+        table.store(10, 2, 25, Bound::Exact, Some(3));
+        assert_eq!(table.move_hint(10), None);
     }
 }
