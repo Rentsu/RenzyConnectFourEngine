@@ -1,0 +1,24 @@
+name: Rust CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Format check
+        run: cargo +stable fmt --check
+      - name: Tests
+        run: cargo +stable test
+      - name: Clippy
+        run: cargo +stable clippy --all-targets -- -D warnings
+      - name: Release build
+        run: cargo +stable build --release
