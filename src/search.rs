@@ -1,5 +1,6 @@
 //! Depth-limited negamax search with alpha-beta pruning.
 
+use crate::table::{Bound, Table};
 use crate::{Board, Outcome, HEIGHT, WIDTH};
 
 const ORDER: [usize; WIDTH] = [3, 2, 4, 1, 5, 0, 6];
@@ -14,20 +15,39 @@ pub struct SearchResult {
     pub nodes: u64,
 }
 
+/// Search result plus transposition table diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchReport {
+    pub result: SearchResult,
+    pub cache_hits: u64,
+    pub cache_cutoffs: u64,
+}
+
+const DEFAULT_CACHE: usize = 65_536;
+
 /// Search from the current player's perspective. Scores near ±100,000
 /// indicate a forced win or loss within the completed depth.
 pub fn best_move(board: &Board, depth: u8) -> Option<SearchResult> {
+    search_with_cache(board, depth, DEFAULT_CACHE).map(|report| report.result)
+}
+
+/// Search with a configurable per-search table. Zero disables caching.
+/// Other capacities round up to a power of two, capped at 1,048,576 entries.
+pub fn search_with_cache(board: &Board, depth: u8, capacity: usize) -> Option<SearchReport> {
     if board.outcome() != Outcome::Ongoing {
         return None;
     }
 
     let depth = depth.clamp(1, 10);
-    let mut nodes = 0;
+    let mut context = SearchContext {
+        table: Table::new(capacity),
+        nodes: 0,
+    };
     let mut best = None;
     let mut alpha = -INF;
 
     for (column, child) in children(board, depth) {
-        let score = -negamax(&child, depth - 1, 1, -INF, -alpha, &mut nodes);
+        let score = -context.negamax(&child, depth - 1, 1, -INF, -alpha);
 
         if score > alpha {
             alpha = score;
@@ -39,45 +59,74 @@ pub fn best_move(board: &Board, depth: u8) -> Option<SearchResult> {
         }
     }
 
-    best.map(|column| SearchResult {
-        column,
-        score: alpha,
-        nodes,
+    best.map(|column| SearchReport {
+        result: SearchResult {
+            column,
+            score: alpha,
+            nodes: context.nodes,
+        },
+        cache_hits: context.table.hits,
+        cache_cutoffs: context.table.cutoffs,
     })
 }
 
-fn negamax(board: &Board, depth: u8, ply: i32, mut alpha: i32, beta: i32, nodes: &mut u64) -> i32 {
-    *nodes += 1;
+struct SearchContext {
+    table: Table,
+    nodes: u64,
+}
 
-    match board.outcome() {
-        Outcome::Win(winner) => {
-            return if winner == board.turn() {
-                WIN - ply
-            } else {
-                ply - WIN
-            };
+impl SearchContext {
+    fn negamax(&mut self, board: &Board, depth: u8, ply: i32, mut alpha: i32, beta: i32) -> i32 {
+        self.nodes += 1;
+
+        match board.outcome() {
+            Outcome::Win(winner) => {
+                return if winner == board.turn() {
+                    WIN - ply
+                } else {
+                    ply - WIN
+                };
+            }
+            Outcome::Draw => return 0,
+            Outcome::Ongoing => {}
         }
-        Outcome::Draw => return 0,
-        Outcome::Ongoing => {}
-    }
 
-    if depth == 0 {
-        return evaluate(board);
-    }
+        let key = board.position_key();
 
-    let mut best = -INF;
-
-    for (_, child) in children(board, depth) {
-        let score = -negamax(&child, depth - 1, ply + 1, -beta, -alpha, nodes);
-        best = best.max(score);
-        alpha = alpha.max(score);
-
-        if alpha >= beta || best == WIN - ply - 1 {
-            break;
+        if let Some(score) = self.table.probe(key, depth, alpha, beta) {
+            return score;
         }
-    }
 
-    best
+        if depth == 0 {
+            let score = evaluate(board);
+            self.table.store(key, depth, score, Bound::Exact);
+            return score;
+        }
+
+        let original_alpha = alpha;
+        let mut best = -INF;
+
+        for (_, child) in children(board, depth) {
+            let score = -self.negamax(&child, depth - 1, ply + 1, -beta, -alpha);
+            best = best.max(score);
+            alpha = alpha.max(score);
+
+            if alpha >= beta || best == WIN - ply - 1 {
+                break;
+            }
+        }
+
+        let bound = if best <= original_alpha {
+            Bound::Upper
+        } else if best >= beta {
+            Bound::Lower
+        } else {
+            Bound::Exact
+        };
+
+        self.table.store(key, depth, best, bound);
+        best
+    }
 }
 
 /// Generate only tactically relevant moves when the search can see the reply.

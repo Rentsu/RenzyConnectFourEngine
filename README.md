@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 002
+## Build 003
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -10,7 +10,9 @@ An independent four-in-a-row engine written in Rust.
 - Center-first move ordering and immediate-win priority
 - Bitboard threat masks and safe-move pruning for depth ≥ 2
 - Lazy child generation
-- Benchmark against the pinned Build 001 commit
+- Benchmark against the pinned Build 002 commit
+- Exact position keys and a bounded transposition table
+- Exact, lower and upper score bounds with cache collision verification
 - Human vs. engine terminal game
 - No third-party Rust dependencies
 
@@ -42,7 +44,7 @@ cargo test
 cargo build --release
 ```
 
-Build 002 is a depth-limited engine, not a perfect solver. Transposition tables, difficulty levels, endgame solving and Android bindings are planned for later builds.
+Build 003 is a depth-limited engine, not a perfect solver. Difficulty levels, endgame solving and Android bindings are planned for later builds.
 
 ## Benchmark
 
@@ -50,4 +52,15 @@ Build 002 is a depth-limited engine, not a perfect solver. Transposition tables,
 cargo run --release --example benchmark
 ```
 
-The benchmark reports searched nodes, scores, selected columns, and elapsed microseconds for five fixed positions at depth 8. CI compares scores and aggregate node count against the pinned Build 001 commit. Times vary by machine.
+The benchmark reports searched nodes, scores, selected columns, and elapsed microseconds for five fixed positions at depth 8. CI compares scores and aggregate node count against the pinned Build 002 commit. Times vary by machine.
+
+## Cache diagnostics
+
+```rust
+use renzy_connect_four::{search_with_cache, Board};
+
+let result = search_with_cache(&Board::new(), 8, 65_536).unwrap();
+println!("{} hits, {} saved searches", result.cache_hits, result.cache_cutoffs);
+```
+
+The default table has 65,536 entries (about 1 MiB of entry storage). Pass 0 to disable it. The table is recreated for every search; it is not persisted between turns.
