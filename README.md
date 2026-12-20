@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 005
+## Build 006
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -16,6 +16,8 @@ An independent four-in-a-row engine written in Rust.
 - Iterative deepening with a shared node budget and legal fallback
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
+- Principal variation search (PVS) for adaptive search
+- Optional history and killer-move ordering heuristics
 - Five named difficulty levels
 - Human vs. engine terminal game
 - No third-party Rust dependencies
@@ -65,7 +67,25 @@ the engine returns a legal tactical fallback with depth zero and an unknown scor
 represented by zero. `result.nodes` counts the selected iteration only;
 `total_nodes` counts all iterations, including interrupted work. An aspiration
 retry is charged to the same budget; `aspiration_researches` reports how many
-narrow windows required a retry. Fixed-depth search retains its original ordering.
+narrow windows required a retry. Fixed-depth search retains its original ordering. `pvs_researches` counts
+null-window probes that require a full-window retry.
+
+The optional ordering heuristics are disabled by default because their gains
+vary by position. They can be selected independently for experiments:
+
+```rust
+use renzy_connect_four::{search_adaptive_with_options, Board, Difficulty, SearchOptions};
+
+let report = search_adaptive_with_options(
+    &Board::new(),
+    Difficulty::Expert.limits(),
+    SearchOptions {
+        history_heuristic: true,
+        killer_moves: true,
+        ..SearchOptions::default()
+    },
+).unwrap();
+```
 
 ## Checks
 
@@ -76,7 +96,7 @@ cargo test
 cargo build --release
 ```
 
-Build 005 is a depth-limited engine, not a perfect solver. Endgame solving and Android bindings are planned for later builds.
+Build 006 is a depth-limited engine, not a perfect solver. Endgame solving and Android bindings are planned for later builds.
 
 ## Benchmark
 
@@ -85,7 +105,7 @@ cargo run --release --example benchmark
 ```
 
 The benchmark reports searched nodes, scores, selected columns, and elapsed microseconds for five fixed positions at depth 8. CI compares scores and aggregate node count against the pinned Build 002 commit. Times vary by machine. The adaptive benchmark compares completed depth, score,
-and total nodes against the pinned Build 004 commit.
+and total nodes against the pinned Build 005 commit.
 
 ```sh
 cargo run --release --example adaptive_benchmark

@@ -51,11 +51,11 @@ jobs:
           assert after < before, "aggregate search node count did not improve"
           print(f"TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
           PY
-      - name: Adaptive benchmark against Build 004
+      - name: Adaptive benchmark against Build 005
         shell: bash
         run: |
           baseline=$(mktemp -d)
-          git archive 3c1f1ba4fa3298b72a35fe5852b5bbfd8236341f | tar -x -C "$baseline"
+          git archive 32c67d216af6eae4a770fd98c6bdf9a4421f3d2b | tar -x -C "$baseline"
           cp examples/adaptive_benchmark.rs "$baseline/examples/"
           cargo +stable run --quiet --release --example adaptive_benchmark --manifest-path "$baseline/Cargo.toml" | tee adaptive-old.csv
           cargo +stable run --quiet --release --example adaptive_benchmark | tee adaptive-new.csv

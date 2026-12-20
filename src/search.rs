@@ -2,6 +2,7 @@
 
 use crate::table::{Bound, Table};
 use crate::{Board, Outcome, HEIGHT, WIDTH};
+use std::cmp::Reverse;
 
 const ORDER: [usize; WIDTH] = [3, 2, 4, 1, 5, 0, 6];
 const WIN: i32 = 100_000;
@@ -32,6 +33,25 @@ pub struct SearchLimits {
     pub cache_entries: usize,
 }
 
+/// Optional search strategies. PVS is enabled by default; the ordering
+/// heuristics are experimental and can be benchmarked independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchOptions {
+    pub principal_variation: bool,
+    pub history_heuristic: bool,
+    pub killer_moves: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            principal_variation: true,
+            history_heuristic: false,
+            killer_moves: false,
+        }
+    }
+}
+
 /// Only the last fully completed depth contributes to the selected move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdaptiveReport {
@@ -41,6 +61,8 @@ pub struct AdaptiveReport {
     pub budget_exhausted: bool,
     /// Number of narrow-window searches that required a full-window retry.
     pub aspiration_researches: u64,
+    /// Null-window searches that required a full-window retry.
+    pub pvs_researches: u64,
 }
 
 const DEFAULT_CACHE: usize = 65_536;
@@ -59,12 +81,14 @@ pub fn search_with_cache(board: &Board, depth: u8, capacity: usize) -> Option<Se
     }
 
     let depth = depth.clamp(1, 10);
-    let mut context = SearchContext {
-        table: Table::new(capacity),
-        nodes: 0,
-        limit: None,
-        use_move_hints: false,
-    };
+    let mut context = SearchContext::new(
+        capacity,
+        None,
+        SearchOptions {
+            principal_variation: false,
+            ..SearchOptions::default()
+        },
+    );
     let result = search_depth(board, depth, &mut context, None, -INF, INF)?;
     Some(SearchReport {
         result,
@@ -77,11 +101,20 @@ pub fn search_with_cache(board: &Board, depth: u8, capacity: usize) -> Option<Se
 /// finish, return a legal move (an immediate win if available) with depth zero
 /// and an unknown score represented by zero.
 pub fn search_adaptive(board: &Board, limits: SearchLimits) -> Option<AdaptiveReport> {
+    search_adaptive_with_options(board, limits, SearchOptions::default())
+}
+
+/// Adaptive search with individually selectable PVS and move-ordering strategies.
+pub fn search_adaptive_with_options(
+    board: &Board,
+    limits: SearchLimits,
+    options: SearchOptions,
+) -> Option<AdaptiveReport> {
     if board.outcome() != Outcome::Ongoing {
         return None;
     }
 
-    let (column, _) = children(board, 2, None).next()?;
+    let (column, _) = ordered_children(board, 2, ORDER).next()?;
     let mut result = SearchResult {
         column,
         score: 0,
@@ -90,12 +123,7 @@ pub fn search_adaptive(board: &Board, limits: SearchLimits) -> Option<AdaptiveRe
     let mut completed_depth = 0;
     let mut budget_exhausted = false;
     let mut aspiration_researches = 0;
-    let mut context = SearchContext {
-        table: Table::new(limits.cache_entries),
-        nodes: 0,
-        limit: Some(limits.node_budget),
-        use_move_hints: true,
-    };
+    let mut context = SearchContext::new(limits.cache_entries, Some(limits.node_budget), options);
 
     for depth in 1..=limits.max_depth.clamp(1, 10) {
         let start_nodes = context.nodes;
@@ -139,6 +167,7 @@ pub fn search_adaptive(board: &Board, limits: SearchLimits) -> Option<AdaptiveRe
         total_nodes: context.nodes,
         budget_exhausted,
         aspiration_researches,
+        pvs_researches: context.pvs_researches,
     })
 }
 
@@ -154,8 +183,10 @@ fn search_depth(
     let mut best = None;
     let mut best_score = -INF;
 
-    for (column, child) in children(board, depth, preferred) {
-        let score = -context.negamax(&child, depth - 1, 1, -beta, -alpha)?;
+    let order = context.ordered_columns(preferred, depth, 0);
+
+    for (column, child) in ordered_children(board, depth, order) {
+        let score = context.child_score(&child, depth - 1, 1, alpha, beta, best.is_none())?;
 
         if score > best_score {
             best_score = score;
@@ -180,10 +211,91 @@ struct SearchContext {
     table: Table,
     nodes: u64,
     limit: Option<u64>,
-    use_move_hints: bool,
+    options: SearchOptions,
+    history: [[u32; WIDTH]; 2],
+    killers: [[usize; 2]; 11],
+    pvs_researches: u64,
 }
 
 impl SearchContext {
+    fn new(capacity: usize, limit: Option<u64>, options: SearchOptions) -> Self {
+        Self {
+            table: Table::new(capacity),
+            nodes: 0,
+            limit,
+            options,
+            history: [[0; WIDTH]; 2],
+            killers: [[WIDTH; 2]; 11],
+            pvs_researches: 0,
+        }
+    }
+
+    fn ordered_columns(&self, preferred: Option<usize>, depth: u8, ply: usize) -> [usize; WIDTH] {
+        let mut order = ORDER;
+        if depth >= 2 && (self.options.history_heuristic || self.options.killer_moves) {
+            let killers = self.killers[ply];
+            order.sort_by_key(|&column| {
+                let killer_rank = if self.options.killer_moves {
+                    if column == killers[0] {
+                        2
+                    } else if column == killers[1] {
+                        1
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                let history = if self.options.history_heuristic {
+                    self.history[ply % 2][column]
+                } else {
+                    0
+                };
+                Reverse((Some(column) == preferred, killer_rank, history))
+            });
+        } else if let Some(index) = preferred.and_then(|c| order.iter().position(|&x| x == c)) {
+            order[..=index].rotate_right(1);
+        }
+
+        order
+    }
+
+    fn record_cutoff(&mut self, column: usize, depth: u8, ply: usize) {
+        if depth < 2 {
+            return;
+        }
+
+        if self.options.killer_moves && self.killers[ply][0] != column {
+            self.killers[ply] = [column, self.killers[ply][0]];
+        }
+
+        if self.options.history_heuristic {
+            let entry = &mut self.history[ply % 2][column];
+            *entry = entry.saturating_add(u32::from(depth).pow(2)).min(1_000_000);
+        }
+    }
+
+    fn child_score(
+        &mut self,
+        child: &Board,
+        depth: u8,
+        ply: i32,
+        alpha: i32,
+        beta: i32,
+        first: bool,
+    ) -> Option<i32> {
+        if self.options.principal_variation && !first && alpha + 1 < beta {
+            let score = -self.negamax(child, depth, ply, -alpha - 1, -alpha)?;
+            if score <= alpha || score >= beta {
+                return Some(score);
+            }
+
+            self.pvs_researches += 1;
+        }
+
+        Some(-self.negamax(child, depth, ply, -beta, -alpha)?)
+    }
+
     fn negamax(
         &mut self,
         board: &Board,
@@ -225,21 +337,29 @@ impl SearchContext {
         let original_alpha = alpha;
         let mut best = -INF;
         let mut best_column = None;
-        let preferred = if self.use_move_hints {
+        let preferred = if self.limit.is_some() {
             self.table.move_hint(key, depth)
         } else {
             None
         };
 
-        for (column, child) in children(board, depth, preferred) {
-            let score = -self.negamax(&child, depth - 1, ply + 1, -beta, -alpha)?;
+        let order = self.ordered_columns(preferred, depth, ply as usize);
+
+        for (column, child) in ordered_children(board, depth, order) {
+            let score =
+                self.child_score(&child, depth - 1, ply + 1, alpha, beta, best_column.is_none())?;
             if score > best {
                 best = score;
                 best_column = Some(column);
             }
             alpha = alpha.max(score);
 
-            if alpha >= beta || best == WIN - ply - 1 {
+            if alpha >= beta {
+                self.record_cutoff(column, depth, ply as usize);
+                break;
+            }
+
+            if best == WIN - ply - 1 {
                 break;
             }
         }
@@ -259,10 +379,10 @@ impl SearchContext {
 
 /// Generate only tactically relevant moves when the search can see the reply.
 /// At depth one, preserve the original static evaluation behavior.
-fn children(
+fn ordered_children(
     board: &Board,
     depth: u8,
-    preferred: Option<usize>,
+    order: [usize; WIDTH],
 ) -> impl Iterator<Item = (usize, Board)> + '_ {
     const BOTTOM: u64 = 0x40810204081;
     const PLAYABLE: u64 = BOTTOM * ((1u64 << HEIGHT) - 1);
@@ -298,11 +418,6 @@ fn children(
 
     if immediate != 0 {
         candidates = first_column_bit(candidates);
-    }
-
-    let mut order = ORDER;
-    if let Some(index) = preferred.and_then(|column| order.iter().position(|&c| c == column)) {
-        order[..=index].rotate_right(1);
     }
 
     order.into_iter().filter_map(move |column| {
@@ -425,15 +540,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cutoff_heuristics_prioritize_moves_without_overriding_pv() {
+        let options = SearchOptions {
+            principal_variation: false,
+            history_heuristic: true,
+            killer_moves: true,
+        };
+        let mut context = SearchContext::new(0, Some(100), options);
+        context.record_cutoff(0, 4, 1);
+        context.record_cutoff(6, 2, 1);
+        assert_eq!(context.ordered_columns(Some(3), 4, 1)[..3], [3, 6, 0]);
+        assert_eq!(context.ordered_columns(None, 4, 3)[0], 0);
+        assert_eq!(context.ordered_columns(None, 1, 1), ORDER);
+    }
+
+    #[test]
     fn narrow_window_failures_can_be_researched_exactly() {
         let board = Board::new();
         let expected = best_move(&board, 4).unwrap();
-        let mut context = SearchContext {
-            table: Table::new(DEFAULT_CACHE),
-            nodes: 0,
-            limit: None,
-            use_move_hints: true,
-        };
+        let mut context =
+            SearchContext::new(DEFAULT_CACHE, Some(1_000_000), SearchOptions::default());
 
         let score = expected.score;
         let low = search_depth(&board, 4, &mut context, None, score + 1, score + 2).unwrap();

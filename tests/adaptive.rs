@@ -1,4 +1,7 @@
-use renzy_connect_four::{best_move, search_adaptive, Board, Difficulty, SearchLimits};
+use renzy_connect_four::{
+    best_move, search_adaptive, search_adaptive_with_options, Board, Difficulty, SearchLimits,
+    SearchOptions,
+};
 
 fn position(moves: &[usize]) -> Board {
     let mut board = Board::new();
@@ -142,4 +145,57 @@ fn interrupted_iterations_never_publish_a_bound() {
             assert_eq!(report.result.score, fixed.score, "budget {budget}");
         }
     }
+}
+
+#[test]
+fn all_search_strategies_preserve_scores() {
+    let board = position(&[3, 2, 3, 4, 2, 4, 1, 5]);
+    let limits = SearchLimits {
+        max_depth: 6,
+        node_budget: 100_000,
+        cache_entries: 4_096,
+    };
+
+    for mask in 0..8 {
+        let options = SearchOptions {
+            principal_variation: mask & 1 != 0,
+            history_heuristic: mask & 2 != 0,
+            killer_moves: mask & 4 != 0,
+        };
+        let report = search_adaptive_with_options(&board, limits, options).unwrap();
+        let fixed = best_move(&board, report.completed_depth).unwrap();
+        assert_eq!(report.result.score, fixed.score, "{options:?}");
+        assert!(!report.budget_exhausted);
+        assert!(board.can_play(report.result.column));
+    }
+}
+
+#[test]
+fn pvs_retries_respect_the_shared_node_budget() {
+    let board = position(&[3, 2, 3, 4, 2, 4, 1, 5]);
+    let options = SearchOptions {
+        principal_variation: true,
+        history_heuristic: true,
+        killer_moves: true,
+    };
+    for budget in [0, 1, 13, 64, 256, 1_024] {
+        let limits = SearchLimits {
+            max_depth: 10,
+            node_budget: budget,
+            cache_entries: 64,
+        };
+        let report = search_adaptive_with_options(&board, limits, options).unwrap();
+        assert!(report.total_nodes <= budget);
+        if report.completed_depth > 0 {
+            let fixed = best_move(&board, report.completed_depth).unwrap();
+            assert_eq!(report.result.score, fixed.score);
+        }
+    }
+}
+
+#[test]
+fn default_pvs_researches_some_nodes() {
+    let board = position(&[3, 2, 3, 4, 2, 4, 1, 5]);
+    let report = search_adaptive(&board, Difficulty::Expert.limits()).unwrap();
+    assert!(report.pvs_researches > 0);
 }
