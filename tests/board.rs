@@ -64,8 +64,8 @@ fn detects_yellow_win() {
 #[test]
 fn full_board_draw() {
     let board = position(&[
-        5, 3, 4, 0, 3, 2, 4, 3, 1, 6, 0, 5, 2, 3, 4, 4, 2, 1, 1, 6, 6, 3, 6, 4, 2, 0, 6, 2,
-        2, 1, 4, 6, 5, 0, 0, 0, 3, 5, 5, 5, 1, 1,
+        5, 3, 4, 0, 3, 2, 4, 3, 1, 6, 0, 5, 2, 3, 4, 4, 2, 1, 1, 6, 6, 3, 6, 4, 2, 0, 6, 2, 2, 1,
+        4, 6, 5, 0, 0, 0, 3, 5, 5, 5, 1, 1,
     ]);
     assert_eq!(board.outcome(), Outcome::Draw);
     assert!(board.legal_moves().is_empty());
