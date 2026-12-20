@@ -105,7 +105,8 @@ pub fn solve_endgame(
     let depth = MAX_PLIES as u8 - board.move_count();
     let moves = TacticalMoves::new(board, depth);
     let (fallback, _) = ordered_children(board, depth, moves, ORDER, None).next()?;
-    let mut context = SearchContext::new(cache_entries, Some(node_budget), SearchOptions::default());
+    let mut context =
+        SearchContext::new(cache_entries, Some(node_budget), SearchOptions::default());
     context.exact_mode = true;
     let result = search_depth(board, depth, &mut context, None, -INF, INF);
     let outcome = result.map(|result| {

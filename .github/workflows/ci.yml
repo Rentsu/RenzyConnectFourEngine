@@ -78,3 +78,8 @@ jobs:
           assert after <= before, "adaptive aggregate node count regressed"
           print(f"ADAPTIVE TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
           PY
+      - name: Exact endgame proof samples
+        run: |
+          cargo +stable run --quiet --release -- solve 5627243732711711123417762653 1000000
+          cargo +stable run --quiet --release -- solve 7631331722223152543547244134767166 1000000
+          cargo +stable run --quiet --release -- solve 56272437327117111234177626532354 1000000
