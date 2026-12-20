@@ -346,8 +346,14 @@ impl SearchContext {
         let order = self.ordered_columns(preferred, depth, ply as usize);
 
         for (column, child) in ordered_children(board, depth, order) {
-            let score =
-                self.child_score(&child, depth - 1, ply + 1, alpha, beta, best_column.is_none())?;
+            let score = self.child_score(
+                &child,
+                depth - 1,
+                ply + 1,
+                alpha,
+                beta,
+                best_column.is_none(),
+            )?;
             if score > best {
                 best = score;
                 best_column = Some(column);
