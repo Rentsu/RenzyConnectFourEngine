@@ -24,11 +24,11 @@ jobs:
         run: cargo +stable clippy --all-targets -- -D warnings
       - name: Release build
         run: cargo +stable build --release
-      - name: Benchmark against Build 001
+      - name: Benchmark against Build 002
         shell: bash
         run: |
           baseline=$(mktemp -d)
-          git archive 860a0cc1f9d885a377546b8dfb36f090488bc04a | tar -x -C "$baseline"
+          git archive 273f618716b3b60bed8d921eacb5cc42419794af | tar -x -C "$baseline"
           mkdir -p "$baseline/examples"
           cp examples/benchmark.rs "$baseline/examples/"
           cargo +stable run --quiet --release --example benchmark --manifest-path "$baseline/Cargo.toml" | tee baseline.csv
