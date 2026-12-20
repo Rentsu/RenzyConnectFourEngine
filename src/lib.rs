@@ -1,8 +1,13 @@
 //! Renzy Connect Four Engine — dependency-free bitboard rules and search.
 
 mod board;
+mod difficulty;
 mod search;
 mod table;
 
 pub use board::{perft, Board, MoveError, Outcome, Player, HEIGHT, WIDTH};
-pub use search::{best_move, search_with_cache, SearchReport, SearchResult};
+pub use difficulty::Difficulty;
+pub use search::{
+    best_move, search_adaptive, search_with_cache, AdaptiveReport, SearchLimits, SearchReport,
+    SearchResult,
+};

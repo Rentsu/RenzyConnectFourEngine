@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 003
+## Build 004
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -13,16 +13,30 @@ An independent four-in-a-row engine written in Rust.
 - Benchmark against the pinned Build 002 commit
 - Exact position keys and a bounded transposition table
 - Exact, lower and upper score bounds with cache collision verification
+- Iterative deepening with a shared node budget and legal fallback
+- Five named difficulty levels
 - Human vs. engine terminal game
 - No third-party Rust dependencies
 
 ## Run
 
 ```sh
+cargo run --release -- expert
+# Or choose a fixed depth (1–10):
 cargo run --release -- 6
 ```
 
-Choose columns 1–7, or enter `q` to exit. Depth ranges from 1–10.
+Choose columns 1–7, or enter `q` to exit. The default preset is Hard. Named levels search within a shared node budget across all iterations.
+
+| Level | Max depth | Node budget |
+| --- | ---: | ---: |
+| Easy | 2 | 128 |
+| Normal | 4 | 2,048 |
+| Hard | 6 | 12,000 |
+| Expert | 8 | 40,000 |
+| Master | 10 | 200,000 |
+
+Numeric depths retain the fixed-depth API. The presets are not Elo-rated, and a node budget is not a wall-clock time guarantee.
 
 ## Library
 
@@ -35,6 +49,20 @@ let result = best_move(&board, 6).unwrap();
 board.play(result.column).unwrap();
 ```
 
+## Adaptive search
+
+```rust
+use renzy_connect_four::{search_adaptive, Board, Difficulty};
+
+let report = search_adaptive(&Board::new(), Difficulty::Expert.limits()).unwrap();
+println!("Depth {}, {} total nodes", report.completed_depth, report.total_nodes);
+```
+
+A budget interruption keeps the last fully completed iteration. If none finishes,
+the engine returns a legal tactical fallback with depth zero and an unknown score
+represented by zero. `result.nodes` counts the selected iteration only;
+`total_nodes` counts all iterations, including interrupted work.
+
 ## Checks
 
 ```sh
@@ -44,7 +72,7 @@ cargo test
 cargo build --release
 ```
 
-Build 003 is a depth-limited engine, not a perfect solver. Difficulty levels, endgame solving and Android bindings are planned for later builds.
+Build 004 is a depth-limited engine, not a perfect solver. Endgame solving and Android bindings are planned for later builds.
 
 ## Benchmark
 

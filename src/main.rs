@@ -1,26 +1,40 @@
-use renzy_connect_four::{best_move, Board, Outcome, Player, HEIGHT, WIDTH};
+use renzy_connect_four::{
+    best_move, search_adaptive, Board, Difficulty, Outcome, Player, HEIGHT, WIDTH,
+};
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+#[derive(Clone, Copy)]
+enum Mode {
+    Fixed(u8),
+    Preset(Difficulty),
+}
+
+const USAGE: &str =
+    "Usage: renzy-connect-four [depth: 1-10 | easy | normal | hard | expert | master]";
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let depth = match args.next() {
+    let mode = match args.next() {
         Some(arg) => match arg.parse::<u8>() {
-            Ok(value @ 1..=10) => value,
-            _ => {
-                eprintln!("Usage: renzy-connect-four [depth: 1-10]");
-                return ExitCode::FAILURE;
-            }
+            Ok(value @ 1..=10) => Mode::Fixed(value),
+            _ => match Difficulty::parse(&arg) {
+                Some(level) => Mode::Preset(level),
+                None => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::FAILURE;
+                }
+            },
         },
-        None => 6,
+        None => Mode::Preset(Difficulty::Hard),
     };
 
     if args.next().is_some() {
-        eprintln!("Usage: renzy-connect-four [depth: 1-10]");
+        eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     }
 
-    match play(depth) {
+    match play(mode) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("I/O error: {error}");
@@ -29,12 +43,23 @@ fn main() -> ExitCode {
     }
 }
 
-fn play(depth: u8) -> io::Result<()> {
+fn play(mode: Mode) -> io::Result<()> {
     let mut board = Board::new();
     let mut input = String::new();
 
-    println!("Renzy Connect Four — Build 003");
-    println!("You: X | Engine: O | Depth: {depth}");
+    println!("Renzy Connect Four — Build 004");
+    match mode {
+        Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
+        Mode::Preset(level) => {
+            let limits = level.limits();
+            println!(
+                "You: X | Engine: O | Difficulty: {} | Max depth: {} | Node budget: {}",
+                level.name(),
+                limits.max_depth,
+                limits.node_budget
+            );
+        }
+    }
 
     loop {
         print_board(&board);
@@ -81,16 +106,27 @@ fn play(depth: u8) -> io::Result<()> {
             if board.play(column).is_err() {
                 println!("Column is full. Try another.");
             }
-        } else if let Some(result) = best_move(&board, depth) {
-            board
-                .play(result.column)
-                .expect("engine returned a legal move");
-            println!(
-                "Engine: column {} | score {} | {} nodes",
-                result.column + 1,
-                result.score,
-                result.nodes
-            );
+        } else {
+            let search = match mode {
+                Mode::Fixed(depth) => {
+                    best_move(&board, depth).map(|result| (result, depth, result.nodes))
+                }
+                Mode::Preset(level) => search_adaptive(&board, level.limits())
+                    .map(|report| (report.result, report.completed_depth, report.total_nodes)),
+            };
+
+            if let Some((result, depth, nodes)) = search {
+                board
+                    .play(result.column)
+                    .expect("engine returned a legal move");
+                println!(
+                    "Engine: column {} | score {} | {} nodes | depth {}",
+                    result.column + 1,
+                    result.score,
+                    nodes,
+                    depth
+                );
+            }
         }
     }
 

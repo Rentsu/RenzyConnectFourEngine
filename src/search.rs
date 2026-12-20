@@ -23,6 +23,23 @@ pub struct SearchReport {
     pub cache_cutoffs: u64,
 }
 
+/// Limits for iterative deepening. The node budget covers all iterations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchLimits {
+    pub max_depth: u8,
+    pub node_budget: u64,
+    pub cache_entries: usize,
+}
+
+/// Only the last fully completed depth contributes to the selected move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdaptiveReport {
+    pub result: SearchResult,
+    pub completed_depth: u8,
+    pub total_nodes: u64,
+    pub budget_exhausted: bool,
+}
+
 const DEFAULT_CACHE: usize = 65_536;
 
 /// Search from the current player's perspective. Scores near ±100,000
@@ -42,12 +59,69 @@ pub fn search_with_cache(board: &Board, depth: u8, capacity: usize) -> Option<Se
     let mut context = SearchContext {
         table: Table::new(capacity),
         nodes: 0,
+        limit: None,
     };
+    let result = search_depth(board, depth, &mut context)?;
+    Some(SearchReport {
+        result,
+        cache_hits: context.table.hits,
+        cache_cutoffs: context.table.cutoffs,
+    })
+}
+
+/// Iteratively search within a shared node budget. If even depth one cannot
+/// finish, return a legal move (an immediate win if available) with depth zero
+/// and an unknown score represented by zero.
+pub fn search_adaptive(board: &Board, limits: SearchLimits) -> Option<AdaptiveReport> {
+    if board.outcome() != Outcome::Ongoing {
+        return None;
+    }
+
+    let (column, _) = children(board, 2).next()?;
+    let mut result = SearchResult {
+        column,
+        score: 0,
+        nodes: 0,
+    };
+    let mut completed_depth = 0;
+    let mut budget_exhausted = false;
+    let mut context = SearchContext {
+        table: Table::new(limits.cache_entries),
+        nodes: 0,
+        limit: Some(limits.node_budget),
+    };
+
+    for depth in 1..=limits.max_depth.clamp(1, 10) {
+        match search_depth(board, depth, &mut context) {
+            Some(next) => {
+                result = next;
+                completed_depth = depth;
+                if result.score.abs() >= WIN - (WIDTH * HEIGHT) as i32 {
+                    break;
+                }
+            }
+            None => {
+                budget_exhausted = true;
+                break;
+            }
+        }
+    }
+
+    Some(AdaptiveReport {
+        result,
+        completed_depth,
+        total_nodes: context.nodes,
+        budget_exhausted,
+    })
+}
+
+fn search_depth(board: &Board, depth: u8, context: &mut SearchContext) -> Option<SearchResult> {
+    let start_nodes = context.nodes;
     let mut best = None;
     let mut alpha = -INF;
 
     for (column, child) in children(board, depth) {
-        let score = -context.negamax(&child, depth - 1, 1, -INF, -alpha);
+        let score = -context.negamax(&child, depth - 1, 1, -INF, -alpha)?;
 
         if score > alpha {
             alpha = score;
@@ -59,55 +133,63 @@ pub fn search_with_cache(board: &Board, depth: u8, capacity: usize) -> Option<Se
         }
     }
 
-    best.map(|column| SearchReport {
-        result: SearchResult {
-            column,
-            score: alpha,
-            nodes: context.nodes,
-        },
-        cache_hits: context.table.hits,
-        cache_cutoffs: context.table.cutoffs,
+    best.map(|column| SearchResult {
+        column,
+        score: alpha,
+        nodes: context.nodes - start_nodes,
     })
 }
 
 struct SearchContext {
     table: Table,
     nodes: u64,
+    limit: Option<u64>,
 }
 
 impl SearchContext {
-    fn negamax(&mut self, board: &Board, depth: u8, ply: i32, mut alpha: i32, beta: i32) -> i32 {
+    fn negamax(
+        &mut self,
+        board: &Board,
+        depth: u8,
+        ply: i32,
+        mut alpha: i32,
+        beta: i32,
+    ) -> Option<i32> {
+        if self.limit.is_some_and(|limit| self.nodes >= limit) {
+            return None;
+        }
+
         self.nodes += 1;
 
         match board.outcome() {
             Outcome::Win(winner) => {
-                return if winner == board.turn() {
+                return Some(if winner == board.turn() {
                     WIN - ply
                 } else {
                     ply - WIN
-                };
+                });
             }
-            Outcome::Draw => return 0,
+            Outcome::Draw => return Some(0),
             Outcome::Ongoing => {}
         }
 
         let key = board.position_key();
 
         if let Some(score) = self.table.probe(key, depth, alpha, beta) {
-            return score;
+            return Some(score);
         }
 
         if depth == 0 {
             let score = evaluate(board);
             self.table.store(key, depth, score, Bound::Exact);
-            return score;
+            return Some(score);
         }
 
         let original_alpha = alpha;
         let mut best = -INF;
 
         for (_, child) in children(board, depth) {
-            let score = -self.negamax(&child, depth - 1, ply + 1, -beta, -alpha);
+            let score = -self.negamax(&child, depth - 1, ply + 1, -beta, -alpha)?;
             best = best.max(score);
             alpha = alpha.max(score);
 
@@ -125,7 +207,7 @@ impl SearchContext {
         };
 
         self.table.store(key, depth, best, bound);
-        best
+        Some(best)
     }
 }
 

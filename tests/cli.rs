@@ -32,3 +32,14 @@ fn invalid_depth_is_rejected() {
     assert!(!run(&["11"], b"").status.success());
     assert!(!run(&["abc"], b"").status.success());
 }
+
+#[test]
+fn named_difficulties_are_accepted() {
+    for level in ["easy", "normal", "hard", "expert", "MASTER"] {
+        let output = run(&[level], b"4\nq\n");
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("Difficulty:"));
+        assert!(stdout.contains("Engine: column"));
+    }
+}
