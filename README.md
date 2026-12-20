@@ -14,7 +14,7 @@ An independent four-in-a-row engine written in Rust.
 - Exact position keys and a bounded transposition table
 - Exact, lower and upper score bounds with cache collision verification
 - Iterative deepening with a shared node budget and legal fallback
-- Previous principal move and transposition-table move hints in adaptive search
+- Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
 - Five named difficulty levels
 - Human vs. engine terminal game

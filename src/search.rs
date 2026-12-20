@@ -6,7 +6,7 @@ use crate::{Board, Outcome, HEIGHT, WIDTH};
 const ORDER: [usize; WIDTH] = [3, 2, 4, 1, 5, 0, 6];
 const WIN: i32 = 100_000;
 const INF: i32 = WIN + 1;
-const ASPIRATION: i32 = 96;
+const ASPIRATION: i32 = 256;
 const WINDOWS: [u64; 69] = windows();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +226,7 @@ impl SearchContext {
         let mut best = -INF;
         let mut best_column = None;
         let preferred = if self.use_move_hints {
-            self.table.move_hint(key)
+            self.table.move_hint(key, depth)
         } else {
             None
         };

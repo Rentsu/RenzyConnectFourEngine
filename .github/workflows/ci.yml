@@ -75,5 +75,6 @@ jobs:
               before += n1
               after += n2
               print(f"{name}: {n1} -> {n2} nodes")
+          assert after < before, "adaptive aggregate node count did not improve"
           print(f"ADAPTIVE TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
           PY
