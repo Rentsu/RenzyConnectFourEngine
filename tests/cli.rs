@@ -43,3 +43,16 @@ fn named_difficulties_are_accepted() {
         assert!(stdout.contains("Engine: column"));
     }
 }
+
+#[test]
+fn exact_solver_command_reports_a_proof_or_budget_exhaustion() {
+    let output = run(&["solve", "121213", "1000"], b"");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Solved: WinIn(1)"));
+
+    let output = run(&["solve", "", "0"], b"");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Unsolved"));
+
+    assert!(!run(&["solve", "8"], b"").status.success());
+}

@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 008
+## Build 009
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -12,7 +12,7 @@ An independent four-in-a-row engine written in Rust.
 - Threat-based move ordering with extra weight for playable threats
 - Exact mate-in-one, unavoidable loss-in-two, and safe double-threat win-in-three shortcuts
 - Lazy child generation
-- Benchmark against the pinned Build 007 commit
+- Benchmark against the pinned Build 008 commit
 - Exact position keys and a bounded transposition table
 - Canonical mirror keys with orientation-aware cached moves
 - Exact, lower and upper score bounds with cache collision verification
@@ -21,6 +21,7 @@ An independent four-in-a-row engine written in Rust.
 - Aspiration windows with full-window retry on failure
 - Principal variation search (PVS) for adaptive search
 - Optional history and killer-move ordering heuristics
+- Budgeted exact endgame solver with mate-distance pruning and solved-position caching
 - Five named difficulty levels
 - Human vs. engine terminal game
 - No third-party Rust dependencies
@@ -90,6 +91,32 @@ let report = search_adaptive_with_options(
 ).unwrap();
 ```
 
+## Exact endgame solver
+
+```rust
+use renzy_connect_four::{solve_endgame, Board};
+
+let mut board = Board::new();
+for column in [2, 0, 2, 6, 4, 4] {
+    board.play(column).unwrap();
+}
+let report = solve_endgame(&board, 1_000_000, 65_536).unwrap();
+println!("{:?}", report.outcome);
+```
+
+```sh
+cargo run --release -- solve 313755 1000000
+```
+
+The CLI accepts a sequence of one-based columns followed by an optional node
+budget (default: 1,000,000). Unlike regular search, the solver targets every
+remaining ply, even beyond depth 10. It uses mate-distance pruning and cached
+exact scores or bounds from the current full-horizon proof. The result is
+`WinIn(n)`, `LossIn(n)`, or `Draw` from the side-to-move perspective; if the
+budget expires, the outcome is unknown and only a legal fallback is returned.
+The cache is not persistent across calls. Solving early-game positions may
+require far more nodes than the default budget.
+
 ## Checks
 
 ```sh
@@ -99,7 +126,7 @@ cargo test
 cargo build --release
 ```
 
-Build 008 is a depth-limited engine, not a perfect solver. The tactical shortcuts preserve the depth horizon; full endgame solving and Android bindings are planned for later builds.
+Build 009 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. Android bindings are planned for later builds.
 
 ## Benchmark
 

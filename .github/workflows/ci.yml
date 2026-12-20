@@ -24,11 +24,11 @@ jobs:
         run: cargo +stable clippy --all-targets -- -D warnings
       - name: Release build
         run: cargo +stable build --release
-      - name: Benchmark against Build 007
+      - name: Benchmark against Build 008
         shell: bash
         run: |
           baseline=$(mktemp -d)
-          git archive debddf292707e73a79142cbd59e354fb2c1c8773 | tar -x -C "$baseline"
+          git archive 2d91b38aea5b329241752028aba1bf96eed32fa0 | tar -x -C "$baseline"
           mkdir -p "$baseline/examples"
           cp examples/benchmark.rs "$baseline/examples/"
           cargo +stable run --quiet --release --example benchmark --manifest-path "$baseline/Cargo.toml" | tee baseline.csv
@@ -48,14 +48,14 @@ jobs:
               before += n1
               after += n2
               print(f"{name}: {n1} -> {n2} nodes, {100*(n1-n2)/n1:.1f}% reduction")
-          assert after < before, "aggregate search node count did not improve"
+          assert after <= before, "fixed-depth aggregate node count regressed"
           print(f"TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
           PY
-      - name: Adaptive benchmark against Build 007
+      - name: Adaptive benchmark against Build 008
         shell: bash
         run: |
           baseline=$(mktemp -d)
-          git archive debddf292707e73a79142cbd59e354fb2c1c8773 | tar -x -C "$baseline"
+          git archive 2d91b38aea5b329241752028aba1bf96eed32fa0 | tar -x -C "$baseline"
           cp examples/adaptive_benchmark.rs "$baseline/examples/"
           cargo +stable run --quiet --release --example adaptive_benchmark --manifest-path "$baseline/Cargo.toml" | tee adaptive-old.csv
           cargo +stable run --quiet --release --example adaptive_benchmark | tee adaptive-new.csv
@@ -75,6 +75,6 @@ jobs:
               before += n1
               after += n2
               print(f"{name}: {n1} -> {n2} nodes")
-          assert after < before, "adaptive aggregate node count did not improve"
+          assert after <= before, "adaptive aggregate node count regressed"
           print(f"ADAPTIVE TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
           PY

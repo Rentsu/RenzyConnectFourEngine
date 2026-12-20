@@ -11,6 +11,7 @@ const ASPIRATION: i32 = 256;
 const WINDOWS: [u64; 69] = windows();
 const BOTTOM: u64 = 0x40810204081;
 const PLAYABLE: u64 = BOTTOM * ((1u64 << HEIGHT) - 1);
+const MAX_PLIES: usize = WIDTH * HEIGHT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchResult {
@@ -67,7 +68,66 @@ pub struct AdaptiveReport {
     pub pvs_researches: u64,
 }
 
+/// Exact outcome relative to the player to move. Distances count individual
+/// moves (plies), not pairs of turns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SolvedOutcome {
+    WinIn(u8),
+    Draw,
+    LossIn(u8),
+}
+
+/// An interrupted proof supplies a legal fallback, but never an exact outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EndgameReport {
+    pub column: usize,
+    pub outcome: Option<SolvedOutcome>,
+    pub nodes: u64,
+    pub cache_hits: u64,
+    pub cache_cutoffs: u64,
+    pub budget_exhausted: bool,
+}
+
 const DEFAULT_CACHE: usize = 65_536;
+
+/// Search all remaining plies under a strict node budget. A completed result is
+/// exact; an interrupted search reports no proven outcome. Terminal positions
+/// return None. The table is scoped to this proof, with no cross-turn reuse.
+pub fn solve_endgame(
+    board: &Board,
+    node_budget: u64,
+    cache_entries: usize,
+) -> Option<EndgameReport> {
+    if board.outcome() != Outcome::Ongoing {
+        return None;
+    }
+
+    let depth = MAX_PLIES as u8 - board.move_count();
+    let moves = TacticalMoves::new(board, depth);
+    let (fallback, _) = ordered_children(board, depth, moves, ORDER, None).next()?;
+    let mut context = SearchContext::new(cache_entries, Some(node_budget), SearchOptions::default());
+    context.exact_mode = true;
+    let result = search_depth(board, depth, &mut context, None, -INF, INF);
+    let outcome = result.map(|result| {
+        let score = result.score;
+        if score > 0 {
+            SolvedOutcome::WinIn((WIN - score) as u8)
+        } else if score < 0 {
+            SolvedOutcome::LossIn((WIN + score) as u8)
+        } else {
+            SolvedOutcome::Draw
+        }
+    });
+
+    Some(EndgameReport {
+        column: result.map_or(fallback, |result| result.column),
+        outcome,
+        nodes: context.nodes,
+        cache_hits: context.table.hits,
+        cache_cutoffs: context.table.cutoffs,
+        budget_exhausted: result.is_none(),
+    })
+}
 
 /// Search from the current player's perspective. Scores near ±100,000
 /// indicate a forced win or loss within the completed depth.
@@ -216,7 +276,8 @@ struct SearchContext {
     limit: Option<u64>,
     options: SearchOptions,
     history: [[u32; WIDTH]; 2],
-    killers: [[usize; 2]; 11],
+    killers: [[usize; 2]; MAX_PLIES + 1],
+    exact_mode: bool,
     pvs_researches: u64,
 }
 
@@ -228,7 +289,8 @@ impl SearchContext {
             limit,
             options,
             history: [[0; WIDTH]; 2],
-            killers: [[WIDTH; 2]; 11],
+            killers: [[WIDTH; 2]; MAX_PLIES + 1],
+            exact_mode: false,
             pvs_researches: 0,
         }
     }
@@ -305,7 +367,7 @@ impl SearchContext {
         depth: u8,
         ply: i32,
         mut alpha: i32,
-        beta: i32,
+        mut beta: i32,
     ) -> Option<i32> {
         if self.limit.is_some_and(|limit| self.nodes >= limit) {
             return None;
@@ -323,6 +385,22 @@ impl SearchContext {
             }
             Outcome::Draw => return Some(0),
             Outcome::Ongoing => {}
+        }
+
+        if self.exact_mode {
+            // On an ongoing board, the quickest win is one ply away and
+            // the quickest loss is two. Values outside this interval cannot
+            // affect the exact minimax result.
+            let lower = ply + 2 - WIN;
+            let upper = WIN - ply - 1;
+            if alpha >= upper {
+                return Some(upper);
+            }
+            if beta <= lower {
+                return Some(lower);
+            }
+            alpha = alpha.max(lower);
+            beta = beta.min(upper);
         }
 
         let (key, reflected) = board.canonical_position_key();

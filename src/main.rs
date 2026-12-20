@@ -1,5 +1,5 @@
 use renzy_connect_four::{
-    best_move, search_adaptive, Board, Difficulty, Outcome, Player, HEIGHT, WIDTH,
+    best_move, search_adaptive, solve_endgame, Board, Difficulty, Outcome, Player, HEIGHT, WIDTH,
 };
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -10,12 +10,19 @@ enum Mode {
     Preset(Difficulty),
 }
 
-const USAGE: &str =
-    "Usage: renzy-connect-four [depth: 1-10 | easy | normal | hard | expert | master]";
+const USAGE: &str = concat!(
+    "Usage: renzy-connect-four [depth: 1-10 | easy | normal | hard | expert | master]\n",
+    "       renzy-connect-four solve <moves 1-7> [node-budget]"
+);
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let mode = match args.next() {
+    let first = args.next();
+    if first.as_deref() == Some("solve") {
+        return solve_command(args);
+    }
+
+    let mode = match first {
         Some(arg) => match arg.parse::<u8>() {
             Ok(value @ 1..=10) => Mode::Fixed(value),
             _ => match Difficulty::parse(&arg) {
@@ -43,11 +50,61 @@ fn main() -> ExitCode {
     }
 }
 
+fn solve_command(mut args: impl Iterator<Item = String>) -> ExitCode {
+    let Some(moves) = args.next() else {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    };
+
+    let budget = match args.next() {
+        Some(value) => match value.parse::<u64>() {
+            Ok(budget) => budget,
+            Err(_) => {
+                eprintln!("Invalid node budget.");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => 1_000_000,
+    };
+
+    if args.next().is_some() {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    }
+
+    let mut board = Board::new();
+    for digit in moves.bytes() {
+        if !(b'1'..=b'7').contains(&digit) || board.play(usize::from(digit - b'1')).is_err() {
+            eprintln!("Invalid move sequence.");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    match solve_endgame(&board, budget, 65_536) {
+        Some(report) => {
+            if let Some(outcome) = report.outcome {
+                println!("Solved: {outcome:?}");
+            } else {
+                println!("Unsolved: node budget exhausted");
+            }
+            println!(
+                "Column: {} | {} nodes | {} cache hits",
+                report.column + 1,
+                report.nodes,
+                report.cache_hits
+            );
+        }
+        None => println!("Terminal position: {:?}", board.outcome()),
+    }
+
+    ExitCode::SUCCESS
+}
+
 fn play(mode: Mode) -> io::Result<()> {
     let mut board = Board::new();
     let mut input = String::new();
 
-    println!("Renzy Connect Four — Build 008");
+    println!("Renzy Connect Four — Build 009");
     match mode {
         Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
         Mode::Preset(level) => {
