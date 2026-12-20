@@ -33,7 +33,7 @@ fn play(depth: u8) -> io::Result<()> {
     let mut board = Board::new();
     let mut input = String::new();
 
-    println!("Renzy Connect Four — Build 001");
+    println!("Renzy Connect Four — Build 002");
     println!("You: X | Engine: O | Depth: {depth}");
 
     loop {
