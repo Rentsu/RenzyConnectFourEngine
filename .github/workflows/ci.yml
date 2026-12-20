@@ -24,11 +24,11 @@ jobs:
         run: cargo +stable clippy --all-targets -- -D warnings
       - name: Release build
         run: cargo +stable build --release
-      - name: Benchmark against Build 006
+      - name: Benchmark against Build 007
         shell: bash
         run: |
           baseline=$(mktemp -d)
-          git archive f24ac55eb9546992218f2ef796d161c79d14a8c1 | tar -x -C "$baseline"
+          git archive debddf292707e73a79142cbd59e354fb2c1c8773 | tar -x -C "$baseline"
           mkdir -p "$baseline/examples"
           cp examples/benchmark.rs "$baseline/examples/"
           cargo +stable run --quiet --release --example benchmark --manifest-path "$baseline/Cargo.toml" | tee baseline.csv
@@ -51,11 +51,11 @@ jobs:
           assert after < before, "aggregate search node count did not improve"
           print(f"TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
           PY
-      - name: Adaptive benchmark against Build 006
+      - name: Adaptive benchmark against Build 007
         shell: bash
         run: |
           baseline=$(mktemp -d)
-          git archive f24ac55eb9546992218f2ef796d161c79d14a8c1 | tar -x -C "$baseline"
+          git archive debddf292707e73a79142cbd59e354fb2c1c8773 | tar -x -C "$baseline"
           cp examples/adaptive_benchmark.rs "$baseline/examples/"
           cargo +stable run --quiet --release --example adaptive_benchmark --manifest-path "$baseline/Cargo.toml" | tee adaptive-old.csv
           cargo +stable run --quiet --release --example adaptive_benchmark | tee adaptive-new.csv

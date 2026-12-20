@@ -9,6 +9,8 @@ const WIN: i32 = 100_000;
 const INF: i32 = WIN + 1;
 const ASPIRATION: i32 = 256;
 const WINDOWS: [u64; 69] = windows();
+const BOTTOM: u64 = 0x40810204081;
+const PLAYABLE: u64 = BOTTOM * ((1u64 << HEIGHT) - 1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchResult {
@@ -114,7 +116,8 @@ pub fn search_adaptive_with_options(
         return None;
     }
 
-    let (column, _) = ordered_children(board, 2, ORDER).next()?;
+    let moves = TacticalMoves::new(board, 2);
+    let (column, _) = ordered_children(board, 2, moves, ORDER, None).next()?;
     let mut result = SearchResult {
         column,
         score: 0,
@@ -184,8 +187,8 @@ fn search_depth(
     let mut best_score = -INF;
 
     let order = context.ordered_columns(preferred, depth, 0);
-
-    for (column, child) in ordered_children(board, depth, order) {
+    let moves = TacticalMoves::new(board, depth);
+    for (column, child) in ordered_children(board, depth, moves, order, preferred) {
         let score = context.child_score(&child, depth - 1, 1, alpha, beta, best.is_none())?;
 
         if score > best_score {
@@ -334,6 +337,14 @@ impl SearchContext {
             return Some(score);
         }
 
+        let moves = TacticalMoves::new(board, depth);
+        if let Some((column, score)) = moves.forced_score(depth, ply) {
+            let canonical_column = orient_column(column, reflected);
+            self.table
+                .store(key, depth, score, Bound::Exact, Some(canonical_column));
+            return Some(score);
+        }
+
         let original_alpha = alpha;
         let mut best = -INF;
         let mut best_column = None;
@@ -347,7 +358,7 @@ impl SearchContext {
 
         let order = self.ordered_columns(preferred, depth, ply as usize);
 
-        for (column, child) in ordered_children(board, depth, order) {
+        for (column, child) in ordered_children(board, depth, moves, order, preferred) {
             let score = self.child_score(
                 &child,
                 depth - 1,
@@ -395,53 +406,132 @@ const fn orient_column(column: usize, reflected: bool) -> usize {
     }
 }
 
-/// Generate only tactically relevant moves when the search can see the reply.
-/// At depth one, preserve the original static evaluation behavior.
-fn ordered_children(
-    board: &Board,
-    depth: u8,
-    order: [usize; WIDTH],
-) -> impl Iterator<Item = (usize, Board)> + '_ {
-    const BOTTOM: u64 = 0x40810204081;
-    const PLAYABLE: u64 = BOTTOM * ((1u64 << HEIGHT) - 1);
+/// Precompute move masks once per node. Threats are winning squares, not
+/// necessarily playable on the current turn.
+#[derive(Clone, Copy)]
+struct TacticalMoves {
+    own: u64,
+    occupied: u64,
+    immediate: u64,
+    safe: u64,
+    candidates: u64,
+}
 
-    let own = board.bits(board.turn());
-    let opponent = board.bits(board.turn().opponent());
-    let occupied = own | opponent;
-    let legal = (occupied + BOTTOM) & PLAYABLE;
-    let immediate = winning_squares(own) & legal;
-    let mut candidates = legal;
+impl TacticalMoves {
+    fn new(board: &Board, depth: u8) -> Self {
+        let own = board.bits(board.turn());
+        let opponent = board.bits(board.turn().opponent());
+        let occupied = own | opponent;
+        let legal = playable_squares(occupied);
+        let immediate = winning_squares(own) & legal;
 
-    if immediate != 0 {
-        candidates = immediate;
-    } else if depth >= 2 {
-        let threats = winning_squares(opponent) & PLAYABLE & !occupied;
-        let forced = legal & threats;
-        let safe = if forced.count_ones() > 1 {
-            0
+        let mut safe = legal;
+        let candidates = if immediate != 0 {
+            first_column_bit(immediate)
+        } else if depth >= 2 {
+            let threats = winning_squares(opponent) & PLAYABLE & !occupied;
+            let forced = legal & threats;
+            safe = if forced.count_ones() > 1 {
+                0
+            } else {
+                let blocks = if forced != 0 { forced } else { legal };
+                // Supporting an opponent's winning square makes it playable.
+                blocks & !(threats >> 1)
+            };
+
+            if safe != 0 {
+                safe
+            } else {
+                first_column_bit(legal)
+            }
         } else {
-            let blocks = if forced != 0 { forced } else { legal };
-            // A piece directly below a winning square makes it playable.
-            blocks & !(threats >> 1)
+            legal
         };
 
-        if safe != 0 {
-            candidates = safe;
-        } else {
-            // Every legal move allows mate in one. Keep one representative,
-            // in the same center-first order used by the baseline search.
-            candidates = first_column_bit(legal);
+        Self {
+            own,
+            occupied,
+            immediate,
+            safe,
+            candidates,
         }
     }
 
-    if immediate != 0 {
-        candidates = first_column_bit(candidates);
+    /// Return exact mate scores only when the remaining depth can see them.
+    /// A safe move creating two playable winning squares cannot be blocked
+    /// by a single opponent reply.
+    fn forced_score(self, depth: u8, ply: i32) -> Option<(usize, i32)> {
+        if depth >= 1 && self.immediate != 0 {
+            return Some((first_column(self.immediate), WIN - ply - 1));
+        }
+
+        if depth >= 2 && self.safe == 0 {
+            return Some((first_column(self.candidates), ply + 2 - WIN));
+        }
+
+        if depth >= 3 {
+            for column in ORDER {
+                let bit = self.safe & column_mask(column);
+                if bit == 0 {
+                    continue;
+                }
+
+                let occupied = self.occupied | bit;
+                let wins = winning_squares(self.own | bit) & playable_squares(occupied);
+                if wins.count_ones() >= 2 {
+                    return Some((column, WIN - ply - 3));
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Favor moves creating winning squares, with extra weight for squares
+    /// that become immediately playable. Called only for candidate moves.
+    fn threat_rank(self, column: usize) -> u32 {
+        let bit = self.candidates & column_mask(column);
+        if bit == 0 {
+            return 0;
+        }
+
+        let occupied = self.occupied | bit;
+        let threats = winning_squares(self.own | bit) & PLAYABLE & !occupied;
+        threats.count_ones() + (threats & playable_squares(occupied)).count_ones()
+    }
+}
+
+const fn playable_squares(occupied: u64) -> u64 {
+    (occupied + BOTTOM) & PLAYABLE
+}
+
+const fn column_mask(column: usize) -> u64 {
+    ((1u64 << HEIGHT) - 1) << (column * (HEIGHT + 1))
+}
+
+fn first_column(bits: u64) -> usize {
+    ORDER
+        .into_iter()
+        .find(|&column| bits & column_mask(column) != 0)
+        .expect("ongoing position has a candidate")
+}
+
+/// Keep PV/cache priority, then prefer higher threat counts. The stable sort
+/// preserves existing heuristic and center-first tie ordering.
+fn ordered_children(
+    board: &Board,
+    depth: u8,
+    moves: TacticalMoves,
+    mut order: [usize; WIDTH],
+    preferred: Option<usize>,
+) -> impl Iterator<Item = (usize, Board)> + '_ {
+    if depth >= 2 {
+        let ranks: [u32; WIDTH] = std::array::from_fn(|column| moves.threat_rank(column));
+        order.sort_by_key(|&column| Reverse((Some(column) == preferred, ranks[column])));
     }
 
     order.into_iter().filter_map(move |column| {
-        let mask = ((1u64 << HEIGHT) - 1) << (column * (HEIGHT + 1));
-
-        if candidates & mask == 0 {
+        if moves.candidates & column_mask(column) == 0 {
             return None;
         }
 
@@ -453,8 +543,7 @@ fn ordered_children(
 
 fn first_column_bit(bits: u64) -> u64 {
     for column in ORDER {
-        let mask = ((1u64 << HEIGHT) - 1) << (column * (HEIGHT + 1));
-        let bit = bits & mask;
+        let bit = bits & column_mask(column);
         if bit != 0 {
             return bit;
         }
@@ -556,6 +645,32 @@ const fn windows() -> [u64; 69] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tactical_fork_shortcut_is_depth_limited() {
+        let mut board = Board::new();
+        for column in [2, 0, 2, 6, 4, 4] {
+            board.play(column).unwrap();
+        }
+        let moves = TacticalMoves::new(&board, 3);
+        assert_eq!(moves.forced_score(2, 0), None);
+        assert_eq!(moves.forced_score(3, 0), Some((3, WIN - 3)));
+
+        let mut context = SearchContext::new(0, Some(1), SearchOptions::default());
+        assert_eq!(context.negamax(&board, 3, 0, -INF, INF), Some(WIN - 3));
+        assert_eq!(context.nodes, 1);
+    }
+
+    #[test]
+    fn an_unsafe_fork_is_not_scored_as_a_forced_win() {
+        let mut board = Board::new();
+        for column in [2, 5, 1, 6, 5, 0, 0, 5, 5, 4, 2, 6, 6, 1, 0, 5, 1, 5] {
+            board.play(column).unwrap();
+        }
+        let moves = TacticalMoves::new(&board, 3);
+        assert_eq!(moves.safe & column_mask(0), 0);
+        assert_eq!(moves.forced_score(3, 0), None);
+    }
 
     #[test]
     fn reflected_positions_share_cached_score_and_move() {

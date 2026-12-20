@@ -2,15 +2,17 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 007
+## Build 008
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
 - Negamax with alpha-beta pruning and depth-limited evaluation
 - Center-first move ordering and immediate-win priority
 - Bitboard threat masks and safe-move pruning for depth ≥ 2
+- Threat-based move ordering with extra weight for playable threats
+- Exact mate-in-one, unavoidable loss-in-two, and safe double-threat win-in-three shortcuts
 - Lazy child generation
-- Benchmark against the pinned Build 006 commit
+- Benchmark against the pinned Build 007 commit
 - Exact position keys and a bounded transposition table
 - Canonical mirror keys with orientation-aware cached moves
 - Exact, lower and upper score bounds with cache collision verification
@@ -68,7 +70,7 @@ the engine returns a legal tactical fallback with depth zero and an unknown scor
 represented by zero. `result.nodes` counts the selected iteration only;
 `total_nodes` counts all iterations, including interrupted work. An aspiration
 retry is charged to the same budget; `aspiration_researches` reports how many
-narrow windows required a retry. Fixed-depth search retains its original ordering. `pvs_researches` counts
+narrow windows required a retry. Both fixed-depth and adaptive searches use threat-based ordering. `pvs_researches` counts
 null-window probes that require a full-window retry.
 
 The optional ordering heuristics are disabled by default because their gains
@@ -97,7 +99,7 @@ cargo test
 cargo build --release
 ```
 
-Build 007 is a depth-limited engine, not a perfect solver. Endgame solving and Android bindings are planned for later builds.
+Build 008 is a depth-limited engine, not a perfect solver. The tactical shortcuts preserve the depth horizon; full endgame solving and Android bindings are planned for later builds.
 
 ## Benchmark
 

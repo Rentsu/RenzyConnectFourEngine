@@ -32,3 +32,21 @@ fn shallow_search_remains_legal() {
     assert!(board.can_play(result.column));
     assert!(result.score.abs() < 99_000);
 }
+
+#[test]
+fn double_threat_move_is_a_forced_win_in_three() {
+    let board = position(&[2, 0, 2, 6, 4, 4]);
+    let shallow = best_move(&board, 2).unwrap();
+    assert!(shallow.score.abs() < 99_000);
+    let result = best_move(&board, 3).unwrap();
+    assert_eq!(result.column, 3);
+    assert_eq!(result.score, 99_997);
+}
+
+#[test]
+fn mirrored_fork_has_equal_mate_distance() {
+    let board = position(&[2, 0, 2, 6, 4, 4]);
+    let result = best_move(&board.mirrored(), 3).unwrap();
+    assert_eq!(result.column, 3);
+    assert_eq!(result.score, 99_997);
+}

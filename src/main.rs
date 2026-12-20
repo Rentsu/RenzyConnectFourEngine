@@ -47,7 +47,7 @@ fn play(mode: Mode) -> io::Result<()> {
     let mut board = Board::new();
     let mut input = String::new();
 
-    println!("Renzy Connect Four — Build 007");
+    println!("Renzy Connect Four — Build 008");
     match mode {
         Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
         Mode::Preset(level) => {

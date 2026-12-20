@@ -1,6 +1,6 @@
 [package]
 name = "renzy-connect-four"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 description = "A standalone four-in-a-row engine"
 
