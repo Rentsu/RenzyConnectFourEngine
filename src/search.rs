@@ -26,7 +26,7 @@ pub fn best_move(board: &Board, depth: u8) -> Option<SearchResult> {
     let mut best = None;
     let mut alpha = -INF;
 
-    for (column, child) in children(board) {
+    for (column, child) in children(board, depth) {
         let score = -negamax(&child, depth - 1, 1, -INF, -alpha, &mut nodes);
 
         if score > alpha {
@@ -67,7 +67,7 @@ fn negamax(board: &Board, depth: u8, ply: i32, mut alpha: i32, beta: i32, nodes:
 
     let mut best = -INF;
 
-    for (_, child) in children(board) {
+    for (_, child) in children(board, depth) {
         let score = -negamax(&child, depth - 1, ply + 1, -beta, -alpha, nodes);
         best = best.max(score);
         alpha = alpha.max(score);
@@ -80,26 +80,82 @@ fn negamax(board: &Board, depth: u8, ply: i32, mut alpha: i32, beta: i32, nodes:
     best
 }
 
-/// Returns an immediate winning move first, excluding all inferior
-/// alternatives because the earliest win is optimal.
-fn children(board: &Board) -> impl Iterator<Item = (usize, Board)> {
-    let mut positions = [None; WIDTH];
+/// Generate only tactically relevant moves when the search can see the reply.
+/// At depth one, preserve the original static evaluation behavior.
+fn children(board: &Board, depth: u8) -> impl Iterator<Item = (usize, Board)> + '_ {
+    const BOTTOM: u64 = 0x40810204081;
+    const PLAYABLE: u64 = BOTTOM * ((1u64 << HEIGHT) - 1);
 
-    for (index, column) in ORDER.into_iter().enumerate() {
-        let mut child = *board;
+    let own = board.bits(board.turn());
+    let opponent = board.bits(board.turn().opponent());
+    let occupied = own | opponent;
+    let legal = (occupied + BOTTOM) & PLAYABLE;
+    let immediate = winning_squares(own) & legal;
+    let mut candidates = legal;
 
-        if child.play(column).is_ok() {
-            if child.outcome() == Outcome::Win(board.turn()) {
-                positions = [None; WIDTH];
-                positions[0] = Some((column, child));
-                break;
-            }
+    if immediate != 0 {
+        candidates = immediate;
+    } else if depth >= 2 {
+        let threats = winning_squares(opponent) & PLAYABLE & !occupied;
+        let forced = legal & threats;
+        let safe = if forced.count_ones() > 1 {
+            0
+        } else {
+            let blocks = if forced != 0 { forced } else { legal };
+            // A piece directly below a winning square makes it playable.
+            blocks & !(threats >> 1)
+        };
 
-            positions[index] = Some((column, child));
+        if safe != 0 {
+            candidates = safe;
+        } else {
+            // Every legal move allows mate in one. Keep one representative,
+            // in the same center-first order used by the baseline search.
+            candidates = first_column_bit(legal);
         }
     }
 
-    positions.into_iter().flatten()
+    if immediate != 0 {
+        candidates = first_column_bit(candidates);
+    }
+
+    ORDER.into_iter().filter_map(move |column| {
+        let mask = ((1u64 << HEIGHT) - 1) << (column * (HEIGHT + 1));
+
+        if candidates & mask == 0 {
+            return None;
+        }
+
+        let mut child = *board;
+        child.play(column).expect("candidate is legal");
+        Some((column, child))
+    })
+}
+
+fn first_column_bit(bits: u64) -> u64 {
+    for column in ORDER {
+        let mask = ((1u64 << HEIGHT) - 1) << (column * (HEIGHT + 1));
+        let bit = bits & mask;
+        if bit != 0 {
+            return bit;
+        }
+    }
+    0
+}
+
+/// Every square that completes four of this player's pieces.
+/// Callers intersect the result with the playable or threat mask.
+fn winning_squares(bits: u64) -> u64 {
+    let mut wins = 0;
+
+    for shift in [1, HEIGHT, HEIGHT + 1, HEIGHT + 2] {
+        wins |= (bits >> shift) & (bits >> (2 * shift)) & (bits >> (3 * shift));
+        wins |= (bits << shift) & (bits >> shift) & (bits >> (2 * shift));
+        wins |= (bits << (2 * shift)) & (bits << shift) & (bits >> shift);
+        wins |= (bits << (3 * shift)) & (bits << (2 * shift)) & (bits << shift);
+    }
+
+    wins
 }
 
 fn evaluate(board: &Board) -> i32 {
