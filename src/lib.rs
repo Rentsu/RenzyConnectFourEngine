@@ -2,6 +2,7 @@
 
 mod board;
 mod search;
+mod table;
 
 pub use board::{perft, Board, MoveError, Outcome, Player, HEIGHT, WIDTH};
-pub use search::{best_move, SearchResult};
+pub use search::{best_move, search_with_cache, SearchReport, SearchResult};

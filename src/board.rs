@@ -134,6 +134,12 @@ impl Board {
         Ok(())
     }
 
+    /// Exact gravity-board encoding relative to the side to move.
+    /// Per-column sums occupy disjoint ranges for each possible height.
+    pub const fn position_key(&self) -> u64 {
+        self.occupied() + self.bits(self.turn)
+    }
+
     pub(crate) const fn bits(&self, player: Player) -> u64 {
         self.pieces[player.index()]
     }

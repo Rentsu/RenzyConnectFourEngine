@@ -1,5 +1,6 @@
 //! Depth-limited negamax search with alpha-beta pruning.
 
+use crate::table::{Bound, Table};
 use crate::{Board, Outcome, HEIGHT, WIDTH};
 
 const ORDER: [usize; WIDTH] = [3, 2, 4, 1, 5, 0, 6];
@@ -14,20 +15,39 @@ pub struct SearchResult {
     pub nodes: u64,
 }
 
+/// Search result plus transposition table diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchReport {
+    pub result: SearchResult,
+    pub cache_hits: u64,
+    pub cache_cutoffs: u64,
+}
+
+const DEFAULT_CACHE: usize = 65_536;
+
 /// Search from the current player's perspective. Scores near ±100,000
 /// indicate a forced win or loss within the completed depth.
 pub fn best_move(board: &Board, depth: u8) -> Option<SearchResult> {
+    search_with_cache(board, depth, DEFAULT_CACHE).map(|report| report.result)
+}
+
+/// Search with a configurable per-search table. Zero disables caching.
+/// Other capacities round up to a power of two, capped at 1,048,576 entries.
+pub fn search_with_cache(board: &Board, depth: u8, capacity: usize) -> Option<SearchReport> {
     if board.outcome() != Outcome::Ongoing {
         return None;
     }
 
     let depth = depth.clamp(1, 10);
-    let mut nodes = 0;
+    let mut context = SearchContext {
+        table: Table::new(capacity),
+        nodes: 0,
+    };
     let mut best = None;
     let mut alpha = -INF;
 
-    for (column, child) in children(board) {
-        let score = -negamax(&child, depth - 1, 1, -INF, -alpha, &mut nodes);
+    for (column, child) in children(board, depth) {
+        let score = -context.negamax(&child, depth - 1, 1, -INF, -alpha);
 
         if score > alpha {
             alpha = score;
@@ -39,67 +59,152 @@ pub fn best_move(board: &Board, depth: u8) -> Option<SearchResult> {
         }
     }
 
-    best.map(|column| SearchResult {
-        column,
-        score: alpha,
-        nodes,
+    best.map(|column| SearchReport {
+        result: SearchResult {
+            column,
+            score: alpha,
+            nodes: context.nodes,
+        },
+        cache_hits: context.table.hits,
+        cache_cutoffs: context.table.cutoffs,
     })
 }
 
-fn negamax(board: &Board, depth: u8, ply: i32, mut alpha: i32, beta: i32, nodes: &mut u64) -> i32 {
-    *nodes += 1;
-
-    match board.outcome() {
-        Outcome::Win(winner) => {
-            return if winner == board.turn() {
-                WIN - ply
-            } else {
-                ply - WIN
-            };
-        }
-        Outcome::Draw => return 0,
-        Outcome::Ongoing => {}
-    }
-
-    if depth == 0 {
-        return evaluate(board);
-    }
-
-    let mut best = -INF;
-
-    for (_, child) in children(board) {
-        let score = -negamax(&child, depth - 1, ply + 1, -beta, -alpha, nodes);
-        best = best.max(score);
-        alpha = alpha.max(score);
-
-        if alpha >= beta || best == WIN - ply - 1 {
-            break;
-        }
-    }
-
-    best
+struct SearchContext {
+    table: Table,
+    nodes: u64,
 }
 
-/// Returns an immediate winning move first, excluding all inferior
-/// alternatives because the earliest win is optimal.
-fn children(board: &Board) -> impl Iterator<Item = (usize, Board)> {
-    let mut positions = [None; WIDTH];
+impl SearchContext {
+    fn negamax(&mut self, board: &Board, depth: u8, ply: i32, mut alpha: i32, beta: i32) -> i32 {
+        self.nodes += 1;
 
-    for (index, column) in ORDER.into_iter().enumerate() {
-        let mut child = *board;
+        match board.outcome() {
+            Outcome::Win(winner) => {
+                return if winner == board.turn() {
+                    WIN - ply
+                } else {
+                    ply - WIN
+                };
+            }
+            Outcome::Draw => return 0,
+            Outcome::Ongoing => {}
+        }
 
-        if child.play(column).is_ok() {
-            if child.outcome() == Outcome::Win(board.turn()) {
-                positions = [None; WIDTH];
-                positions[0] = Some((column, child));
+        let key = board.position_key();
+
+        if let Some(score) = self.table.probe(key, depth, alpha, beta) {
+            return score;
+        }
+
+        if depth == 0 {
+            let score = evaluate(board);
+            self.table.store(key, depth, score, Bound::Exact);
+            return score;
+        }
+
+        let original_alpha = alpha;
+        let mut best = -INF;
+
+        for (_, child) in children(board, depth) {
+            let score = -self.negamax(&child, depth - 1, ply + 1, -beta, -alpha);
+            best = best.max(score);
+            alpha = alpha.max(score);
+
+            if alpha >= beta || best == WIN - ply - 1 {
                 break;
             }
+        }
 
-            positions[index] = Some((column, child));
+        let bound = if best <= original_alpha {
+            Bound::Upper
+        } else if best >= beta {
+            Bound::Lower
+        } else {
+            Bound::Exact
+        };
+
+        self.table.store(key, depth, best, bound);
+        best
+    }
+}
+
+/// Generate only tactically relevant moves when the search can see the reply.
+/// At depth one, preserve the original static evaluation behavior.
+fn children(board: &Board, depth: u8) -> impl Iterator<Item = (usize, Board)> + '_ {
+    const BOTTOM: u64 = 0x40810204081;
+    const PLAYABLE: u64 = BOTTOM * ((1u64 << HEIGHT) - 1);
+
+    let own = board.bits(board.turn());
+    let opponent = board.bits(board.turn().opponent());
+    let occupied = own | opponent;
+    let legal = (occupied + BOTTOM) & PLAYABLE;
+    let immediate = winning_squares(own) & legal;
+    let mut candidates = legal;
+
+    if immediate != 0 {
+        candidates = immediate;
+    } else if depth >= 2 {
+        let threats = winning_squares(opponent) & PLAYABLE & !occupied;
+        let forced = legal & threats;
+        let safe = if forced.count_ones() > 1 {
+            0
+        } else {
+            let blocks = if forced != 0 { forced } else { legal };
+            // A piece directly below a winning square makes it playable.
+            blocks & !(threats >> 1)
+        };
+
+        if safe != 0 {
+            candidates = safe;
+        } else {
+            // Every legal move allows mate in one. Keep one representative,
+            // in the same center-first order used by the baseline search.
+            candidates = first_column_bit(legal);
         }
     }
 
-    positions.into_iter().flatten()
+    if immediate != 0 {
+        candidates = first_column_bit(candidates);
+    }
+
+    ORDER.into_iter().filter_map(move |column| {
+        let mask = ((1u64 << HEIGHT) - 1) << (column * (HEIGHT + 1));
+
+        if candidates & mask == 0 {
+            return None;
+        }
+
+        let mut child = *board;
+        child.play(column).expect("candidate is legal");
+        Some((column, child))
+    })
+}
+
+fn first_column_bit(bits: u64) -> u64 {
+    for column in ORDER {
+        let mask = ((1u64 << HEIGHT) - 1) << (column * (HEIGHT + 1));
+        let bit = bits & mask;
+        if bit != 0 {
+            return bit;
+        }
+    }
+    0
+}
+
+/// Every square that completes four of this player's pieces.
+/// Callers intersect the result with the playable or threat mask.
+fn winning_squares(bits: u64) -> u64 {
+    let mut wins = 0;
+
+    for shift in [1, HEIGHT, HEIGHT + 1, HEIGHT + 2] {
+        wins |= (bits >> shift) & (bits >> (2 * shift)) & (bits >> (3 * shift));
+        wins |= (bits << shift) & (bits >> shift) & (bits >> (2 * shift));
+        wins |= (bits << (2 * shift)) & (bits << shift) & (bits >> shift);
+        wins |= (bits << (3 * shift)) & (bits << (2 * shift)) & (bits << shift);
+    }
+
+    wins
 }
 
 fn evaluate(board: &Board) -> i32 {
