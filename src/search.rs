@@ -1,6 +1,6 @@
 //! Depth-limited negamax search with alpha-beta pruning.
 
-use crate::table::{Bound, Table};
+use crate::table::{Bound, CachePolicy, Table};
 use crate::{Board, Outcome, HEIGHT, WIDTH};
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
@@ -160,7 +160,18 @@ impl Engine {
     /// Select a leaf evaluator for the lifetime of this session. Its cache
     /// never mixes scores from different evaluators.
     pub fn with_evaluation(cache_entries: usize, evaluation: Evaluation) -> Self {
-        let mut context = SearchContext::new(cache_entries, None, SearchOptions::default());
+        Self::with_cache_policy(cache_entries, evaluation, CachePolicy::DirectMapped)
+    }
+
+    /// Select both evaluation and cache replacement for this session.
+    /// The capacity remains the total number of entries, not bucket count.
+    pub fn with_cache_policy(
+        cache_entries: usize,
+        evaluation: Evaluation,
+        policy: CachePolicy,
+    ) -> Self {
+        let mut context =
+            SearchContext::with_policy(cache_entries, None, SearchOptions::default(), policy);
         context.evaluation = evaluation;
         Self { context }
     }
@@ -186,7 +197,7 @@ impl Engine {
         context.history = [[0; WIDTH]; 2];
         context.killers = [[WIDTH; 2]; MAX_PLIES + 1];
         context.pvs_researches = 0;
-        context.table.reset_stats();
+        context.table.begin_search();
 
         let remaining = MAX_PLIES as u8 - board.move_count();
         let adaptive = adaptive_with_context(board, limits.max_depth.min(remaining), context)?;
@@ -449,8 +460,17 @@ struct SearchContext {
 
 impl SearchContext {
     fn new(capacity: usize, limit: Option<u64>, options: SearchOptions) -> Self {
+        Self::with_policy(capacity, limit, options, CachePolicy::DirectMapped)
+    }
+
+    fn with_policy(
+        capacity: usize,
+        limit: Option<u64>,
+        options: SearchOptions,
+        policy: CachePolicy,
+    ) -> Self {
         Self {
-            table: Table::new(capacity),
+            table: Table::with_policy(capacity, policy),
             nodes: 0,
             limit,
             options,

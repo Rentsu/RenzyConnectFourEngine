@@ -199,3 +199,24 @@ jobs:
           name: renzy-connect-four-performance-report
           path: target/speed/
           if-no-files-found: error
+      - name: Compare transposition table policies
+        run: |
+          mkdir -p target/cache-report
+          cargo +stable run --quiet --release --example cache_benchmark | tee target/cache-report/cache.csv
+          python3 - <<'PY'
+          import csv
+          with open("target/cache-report/cache.csv") as f:
+              rows = {(int(r["capacity"]), r["policy"], r["phase"]): r for r in csv.DictReader(f)}
+          assert len(rows) == 18
+          for capacity in (1024, 16384, 65536):
+              for phase in ("cold", "persistent", "repeat"):
+                  a, b = (rows[capacity, p, phase] for p in ("direct", "two_way"))
+                  assert a["positions"] == b["positions"]
+                  old, new = int(a["nodes"]), int(b["nodes"])
+                  print(f"{capacity} {phase}: {old} -> {new} nodes ({100*(old-new)/old:.2f}% reduction)")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-cache-report
+          path: target/cache-report/
+          if-no-files-found: error

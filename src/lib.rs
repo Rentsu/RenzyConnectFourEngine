@@ -16,3 +16,4 @@ pub use search::{
     AdaptiveReport, EndgameReport, Engine, EngineLimits, EngineReport, Evaluation, SearchLimits,
     SearchOptions, SearchReport, SearchResult, SolvedOutcome, StopReason,
 };
+pub use table::CachePolicy;

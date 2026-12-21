@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 016
+## Build 017
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -14,6 +14,7 @@ An independent four-in-a-row engine written in Rust.
 - Lazy child generation
 - Benchmark against the pinned Build 009 commit
 - Exact position keys and a bounded transposition table
+- Selectable two-way associative cache with generation-aware replacement
 - Canonical mirror keys with orientation-aware cached moves
 - Exact, lower and upper score bounds with cache collision verification
 - Iterative deepening with a shared node budget and legal fallback
@@ -170,7 +171,7 @@ cargo test
 cargo build --release
 ```
 
-Build 016 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 017 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
@@ -310,3 +311,35 @@ window weights, scores and search decisions are unchanged. Tests compare both
 weight sets against the previous scalar implementation over 20,000 disjoint
 bitboard pairs. CI compares the same fixed-depth workload against Build 015;
 the timing report is informational because wall-clock measurements vary.
+
+## Transposition-table policies
+
+```rust
+use renzy_connect_four::{Board, CachePolicy, Engine, EngineLimits, Evaluation};
+
+let mut engine = Engine::with_cache_policy(
+    65_536,
+    Evaluation::Classic,
+    CachePolicy::TwoWay,
+);
+let report = engine.search(&Board::new(), EngineLimits::default());
+```
+
+The two-way policy can keep two conflicting positions (or two depth-specific
+entries for one position) in the same bucket. Bounds still require a matching
+full key and exact search depth. Deeper, exact and recent results are retained
+preferentially; stale entries yield to active positions, and weaker updates
+cannot overwrite an exact or tighter same-direction bound. The generation
+counter advances once per root search, clearing on wrap to avoid stale-age
+aliasing. The same 16-byte entry size and total entry capacity are retained.
+
+```sh
+cargo run --release --example cache_benchmark
+```
+
+The benchmark compares both policies at 1,024, 16,384 and 65,536 entries
+using identical positions and search limits. It checks exact score, completed
+depth and proven outcome parity, and reports nodes, hits, cutoffs and elapsed
+microseconds for cold, persistent and repeated searches. Timing is informative.
+The original direct policy remains available; the new policy does not change
+opening-book format, Java signatures, or difficulty settings.
