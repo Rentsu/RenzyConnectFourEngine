@@ -89,7 +89,10 @@ fn merged_bounds_match_uncached_scores_across_root_changes() {
             let mut board = Board::new();
             for column in [3, 2, 3, 4, 1, 5, 2, 2] {
                 let report = engine.search(&board, limits).unwrap();
-                assert_eq!(report.stop_reason, renzy_connect_four::StopReason::Completed);
+                assert_eq!(
+                    report.stop_reason,
+                    renzy_connect_four::StopReason::Completed
+                );
                 let reference = search_with_cache(&board, report.completed_depth, 0).unwrap();
                 assert_eq!(report.result.score, reference.result.score);
                 assert!(board.can_play(report.result.column));
