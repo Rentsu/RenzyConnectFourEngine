@@ -26,12 +26,14 @@ fn decode_score(score: i32, ply: i32) -> i32 {
     }
 }
 
+#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bound {
     Empty,
     Exact,
     Lower,
     Upper,
+    Dual,
 }
 
 /// Replacement and indexing strategy for a reusable engine session.
@@ -52,6 +54,8 @@ pub enum BoundPolicy {
     Merge,
     /// Merge bounds and narrow the search window with usable non-cutting bounds.
     Tighten,
+    /// Retain both bounds in one 16-byte entry and tighten both window edges.
+    Dual,
 }
 
 /// A same-depth cache probe distinguishes cutoffs from useful partial bounds.
@@ -61,6 +65,7 @@ pub(crate) enum Probe {
     Cutoff(i32),
     Lower(i32, Option<usize>),
     Upper(i32),
+    Both(i32, i32, Option<usize>),
 }
 
 impl Probe {
@@ -69,6 +74,10 @@ impl Probe {
         match self {
             Self::Lower(score, _) => *alpha = score,
             Self::Upper(score) => *beta = score,
+            Self::Both(lower, upper, _) => {
+                *alpha = lower;
+                *beta = upper;
+            }
             _ => {}
         }
     }
@@ -82,10 +91,14 @@ impl Probe {
         column: Option<usize>,
     ) -> (i32, Bound, Option<usize>) {
         match self {
-            Self::Lower(lower, hint) if bound == Bound::Upper && score == lower => {
+            Self::Lower(lower, hint) | Self::Both(lower, _, hint)
+                if bound == Bound::Upper && score == lower =>
+            {
                 (lower, Bound::Exact, hint)
             }
-            Self::Upper(upper) if bound == Bound::Lower && score == upper => {
+            Self::Upper(upper) | Self::Both(_, upper, _)
+                if bound == Bound::Lower && score == upper =>
+            {
                 (upper, Bound::Exact, column)
             }
             _ => (score, bound, column),
@@ -105,7 +118,7 @@ struct Entry {
     key: u64,
     score: i32,
     depth: u8,
-    bound: Bound,
+    tag: u8,
     best_column: u8,
     generation: u8,
 }
@@ -115,10 +128,61 @@ impl Entry {
         key: 0,
         score: 0,
         depth: 0,
-        bound: Bound::Empty,
+        tag: Bound::Empty as u8,
         best_column: 7,
         generation: 0,
     };
+
+    fn bound(self) -> Bound {
+        match self.tag & 7 {
+            0 => Bound::Empty,
+            1 => Bound::Exact,
+            2 => Bound::Lower,
+            3 => Bound::Upper,
+            4 => Bound::Dual,
+            _ => unreachable!("invalid bound tag"),
+        }
+    }
+
+    fn hint(self) -> Option<usize> {
+        (self.best_column < 7).then_some(usize::from(self.best_column))
+    }
+
+    // Position-relative scores fit in 18 bits with a WIN offset.
+    // Store 18 lower bits and 14 upper bits in score; the other four upper
+    // bits fit in the unused high bits of the bound tag.
+    const MASK: u32 = (1 << 18) - 1;
+
+    fn interval(self) -> (Option<i32>, Option<i32>) {
+        match self.bound() {
+            Bound::Empty => (None, None),
+            Bound::Exact => (Some(self.score), Some(self.score)),
+            Bound::Lower => (Some(self.score), None),
+            Bound::Upper => (None, Some(self.score)),
+            Bound::Dual => {
+                let packed = self.score as u32;
+                let lower = packed & Self::MASK;
+                let upper = (packed >> 18) | (u32::from(self.tag >> 3) << 14);
+                (Some(lower as i32 - WIN), Some(upper as i32 - WIN))
+            }
+        }
+    }
+
+    fn with_interval(mut self, lower: i32, upper: i32) -> Self {
+        debug_assert!((-WIN..=WIN).contains(&lower));
+        debug_assert!((-WIN..=WIN).contains(&upper));
+        debug_assert!(lower <= upper);
+        if lower == upper {
+            self.score = lower;
+            self.tag = Bound::Exact as u8;
+        } else {
+            let lower = (lower + WIN) as u32;
+            let upper = (upper + WIN) as u32;
+            self.score = (lower | (upper << 18)) as i32;
+            self.tag = Bound::Dual as u8 | ((upper >> 14) as u8) << 3;
+        }
+        self
+    }
 }
 
 pub(crate) struct Table {
@@ -162,6 +226,14 @@ impl Table {
 
     pub fn set_bound_policy(&mut self, policy: BoundPolicy) {
         self.bound_policy = policy;
+    }
+
+    fn combine(&self, old: Entry, incoming: Entry) -> Entry {
+        if self.bound_policy == BoundPolicy::Dual {
+            merge_intervals(old, incoming)
+        } else {
+            merge_bounds(old, incoming)
+        }
     }
 
     pub fn reset_stats(&mut self) {
@@ -218,7 +290,7 @@ impl Table {
 
         let Slot { key, index } = slot;
         let matches =
-            |entry: Entry| entry.bound != Bound::Empty && entry.key == key && entry.depth == depth;
+            |entry: Entry| entry.bound() != Bound::Empty && entry.key == key && entry.depth == depth;
         let index = if matches(self.entries[index]) {
             index
         } else if self.ways == 2 && matches(self.entries[index + 1]) {
@@ -232,20 +304,23 @@ impl Table {
         }
         self.hits += 1;
 
+        if entry.bound() == Bound::Dual {
+            return self.probe_interval(entry, alpha, beta, ply);
+        }
         let score = decode_score(entry.score, ply);
-        let usable = match entry.bound {
+        let usable = match entry.bound() {
             Bound::Exact => true,
             Bound::Lower => score >= beta,
             Bound::Upper => score <= alpha,
-            Bound::Empty => false,
+            Bound::Empty | Bound::Dual => false,
         };
 
         if usable {
             self.cutoffs += 1;
             return Probe::Cutoff(score);
         }
-        if self.bound_policy == BoundPolicy::Tighten {
-            match entry.bound {
+        if matches!(self.bound_policy, BoundPolicy::Tighten | BoundPolicy::Dual) {
+            match entry.bound() {
                 Bound::Lower if score > alpha => {
                     return Probe::Lower(
                         score,
@@ -257,6 +332,26 @@ impl Table {
             }
         }
         Probe::Miss
+    }
+
+    fn probe_interval(&mut self, entry: Entry, alpha: i32, beta: i32, ply: i32) -> Probe {
+        let (lower, upper) = entry.interval();
+        let lower = decode_score(lower.expect("dual lower"), ply);
+        let upper = decode_score(upper.expect("dual upper"), ply);
+        if lower >= beta {
+            self.cutoffs += 1;
+            return Probe::Cutoff(lower);
+        }
+        if upper <= alpha {
+            self.cutoffs += 1;
+            return Probe::Cutoff(upper);
+        }
+        match (lower > alpha, upper < beta) {
+            (true, true) => Probe::Both(lower, upper, entry.hint()),
+            (true, false) => Probe::Lower(lower, entry.hint()),
+            (false, true) => Probe::Upper(upper),
+            (false, false) => Probe::Miss,
+        }
     }
 
     /// Reuse hints from the same depth parity to reduce horizon oscillation.
@@ -272,7 +367,7 @@ impl Table {
 
         let Slot { key, index } = slot;
         let usable = |entry: &Entry| {
-            entry.bound != Bound::Empty
+            entry.bound() != Bound::Empty
                 && entry.key == key
                 && entry.depth % 2 == depth % 2
                 && entry.best_column < 7
@@ -287,7 +382,7 @@ impl Table {
             .max_by_key(|entry| {
                 (
                     u8::MAX - entry.depth.abs_diff(depth),
-                    entry.bound == Bound::Exact,
+                    entry.bound() == Bound::Exact,
                     entry.depth,
                 )
             })
@@ -323,45 +418,50 @@ impl Table {
             key,
             score,
             depth,
-            bound,
+            tag: bound as u8,
             best_column: best_column.map_or(7, |column| column as u8),
             generation: self.generation,
         };
         if self.ways == 1 {
             let old = self.entries[index];
             // Preserve the original policy exactly for comparisons.
-            if old.bound != Bound::Empty && old.depth > depth {
+            if old.bound() != Bound::Empty && old.depth > depth {
                 return;
             }
-            if old.key == key && old.depth == depth && old.bound == Bound::Exact {
+            if old.key == key && old.depth == depth && old.bound() == Bound::Exact {
                 return;
             }
             self.entries[index] = if self.bound_policy != BoundPolicy::Original
-                && old.bound != Bound::Empty
+                && old.bound() != Bound::Empty
                 && old.key == key
                 && old.depth == depth
             {
-                merge_bounds(old, incoming)
+                self.combine(old, incoming)
             } else {
                 incoming
             };
             return;
         }
 
+        let bound_policy = self.bound_policy;
         let bucket = &mut self.entries[index..index + self.ways];
         if let Some(old) = bucket
             .iter_mut()
-            .find(|entry| entry.bound != Bound::Empty && entry.key == key && entry.depth == depth)
+            .find(|entry| entry.bound() != Bound::Empty && entry.key == key && entry.depth == depth)
         {
             if self.bound_policy != BoundPolicy::Original {
-                *old = merge_bounds(*old, incoming);
+                *old = if bound_policy == BoundPolicy::Dual {
+                    merge_intervals(*old, incoming)
+                } else {
+                    merge_bounds(*old, incoming)
+                };
                 return;
             }
             // Exact entries and tighter same-direction bounds are preferable.
             // Scores are already normalized to the position, not the root.
-            let keep = old.bound == Bound::Exact
-                || (old.bound == Bound::Lower && bound == Bound::Lower && old.score >= score)
-                || (old.bound == Bound::Upper && bound == Bound::Upper && old.score <= score);
+            let keep = old.bound() == Bound::Exact
+                || (old.bound() == Bound::Lower && bound == Bound::Lower && old.score >= score)
+                || (old.bound() == Bound::Upper && bound == Bound::Upper && old.score <= score);
             if keep {
                 old.generation = self.generation;
             } else {
@@ -370,7 +470,7 @@ impl Table {
             return;
         }
 
-        if let Some(empty) = bucket.iter_mut().find(|entry| entry.bound == Bound::Empty) {
+        if let Some(empty) = bucket.iter_mut().find(|entry| entry.bound() == Bound::Empty) {
             *empty = incoming;
             return;
         }
@@ -388,14 +488,59 @@ impl Table {
     }
 }
 
+/// Keep the intersection of two same-position, same-depth proofs.
+fn merge_intervals(old: Entry, incoming: Entry) -> Entry {
+    if old.bound() == Bound::Exact {
+        return Entry {
+            generation: incoming.generation,
+            ..old
+        };
+    }
+    if incoming.bound() == Bound::Exact {
+        return incoming;
+    }
+
+    let (old_lower, old_upper) = old.interval();
+    let (new_lower, new_upper) = incoming.interval();
+    // The strongest lower bound supplies the witnessed move.
+    let lower = old_lower.max(new_lower);
+    let upper = match (old_upper, new_upper) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let lower_entry = if new_lower > old_lower {
+        incoming
+    } else {
+        old
+    };
+    match (lower, upper) {
+        (Some(lo), Some(hi)) if lo <= hi => Entry {
+            generation: incoming.generation,
+            ..lower_entry
+        }
+        .with_interval(lo, hi),
+        // Do not fuse contradictory results; retain only the incoming proof.
+        (Some(_), Some(_)) => incoming,
+        (Some(_), None) => Entry {
+            generation: incoming.generation,
+            ..lower_entry
+        },
+        (None, Some(hi)) if old_upper == Some(hi) => Entry {
+            generation: incoming.generation,
+            ..old
+        },
+        _ => incoming,
+    }
+}
+
 /// Called only for equal keys and depths. Compare position-normalized scores.
 fn merge_bounds(old: Entry, incoming: Entry) -> Entry {
-    if old.bound == Bound::Exact
-        || (old.bound == Bound::Lower
-            && incoming.bound == Bound::Lower
+    if old.bound() == Bound::Exact
+        || (old.bound() == Bound::Lower
+            && incoming.bound() == Bound::Lower
             && old.score >= incoming.score)
-        || (old.bound == Bound::Upper
-            && incoming.bound == Bound::Upper
+        || (old.bound() == Bound::Upper
+            && incoming.bound() == Bound::Upper
             && old.score <= incoming.score)
     {
         return Entry {
@@ -406,18 +551,18 @@ fn merge_bounds(old: Entry, incoming: Entry) -> Entry {
 
     if old.score == incoming.score
         && matches!(
-            (old.bound, incoming.bound),
+            (old.bound(), incoming.bound()),
             (Bound::Lower, Bound::Upper) | (Bound::Upper, Bound::Lower)
         )
     {
         // Only the lower-bound move witnesses the achieved score.
-        let lower = if old.bound == Bound::Lower {
+        let lower = if old.bound() == Bound::Lower {
             old
         } else {
             incoming
         };
         return Entry {
-            bound: Bound::Exact,
+            tag: Bound::Exact as u8,
             generation: incoming.generation,
             ..lower
         };
@@ -428,7 +573,7 @@ fn merge_bounds(old: Entry, incoming: Entry) -> Entry {
 
 fn priority(entry: Entry, generation: u8) -> i32 {
     let age = generation.wrapping_sub(entry.generation);
-    4 * i32::from(entry.depth) + 2 * i32::from(entry.bound == Bound::Exact) - 6 * i32::from(age)
+    4 * i32::from(entry.depth) + 2 * i32::from(entry.bound() == Bound::Exact) - 6 * i32::from(age)
 }
 
 #[cfg(test)]
@@ -609,6 +754,88 @@ mod tests {
         assert_eq!(
             Probe::Lower(20, None).resolve(20, Bound::Upper, Some(5)),
             (20, Bound::Exact, None)
+        );
+    }
+
+    #[test]
+    fn packed_intervals_round_trip_full_score_range() {
+        for lower in [-WIN, -99_999, -17, 0, 16_383, 99_999, WIN] {
+            for upper in [lower, WIN] {
+                let entry = Entry::EMPTY.with_interval(lower, upper);
+                assert_eq!(entry.interval(), (Some(lower), Some(upper)));
+                assert_eq!(
+                    entry.bound(),
+                    if lower == upper {
+                        Bound::Exact
+                    } else {
+                        Bound::Dual
+                    }
+                );
+            }
+        }
+        assert_eq!(std::mem::size_of::<Entry>(), 16);
+    }
+
+    #[test]
+    fn dual_bounds_narrow_both_edges_and_keep_strongest_witness() {
+        for policy in [CachePolicy::DirectMapped, CachePolicy::TwoWay] {
+            let mut table = Table::with_policy(2, policy);
+            table.set_bound_policy(BoundPolicy::Dual);
+            let slot = table.slot(10);
+            table.store_at(slot, 4, -10, Bound::Lower, Some(3));
+            table.store_at(slot, 4, 40, Bound::Upper, Some(4));
+            table.store_at(slot, 4, 10, Bound::Lower, Some(2));
+            table.store_at(slot, 4, 30, Bound::Upper, Some(5));
+            table.store_at(slot, 4, 0, Bound::Lower, Some(6));
+            table.store_at(slot, 4, 50, Bound::Upper, None);
+            assert_eq!(
+                table.probe_at(slot, 4, 0, 40, 0),
+                Probe::Both(10, 30, Some(2))
+            );
+            assert_eq!(table.probe_at(slot, 4, 0, 10, 0), Probe::Cutoff(10));
+            assert_eq!(table.probe_at(slot, 4, 30, 50, 0), Probe::Cutoff(30));
+            assert_eq!(table.probe_at(slot, 4, 11, 29, 0), Probe::Miss);
+            assert_eq!(table.probe_at(slot, 2, 0, 40, 0), Probe::Miss);
+            assert_eq!(table.probe(11, 4, 0, 40, 0), None);
+            assert_eq!(table.move_hint(10, 4), Some(2));
+            table.store_at(slot, 4, 30, Bound::Lower, Some(1));
+            assert_eq!(table.probe(10, 4, -WIN, WIN, 0), Some(30));
+            assert_eq!(table.move_hint(10, 4), Some(1));
+            assert_eq!(table.entries.len(), 2);
+        }
+    }
+
+    #[test]
+    fn dual_bounds_rebase_mates_and_reject_contradictions() {
+        let mut table = Table::new(1);
+        table.set_bound_policy(BoundPolicy::Dual);
+        let slot = table.slot(10);
+        table.store_at(slot, 6, encode_score(WIN - 9, 4), Bound::Lower, Some(3));
+        table.store_at(slot, 6, encode_score(WIN - 6, 2), Bound::Upper, Some(4));
+        assert_eq!(
+            table.probe_at(slot, 6, -WIN, WIN, 1),
+            Probe::Both(WIN - 6, WIN - 5, Some(3))
+        );
+        table.store_at(slot, 6, WIN - 3, Bound::Lower, Some(2));
+        assert_eq!(
+            table.probe_at(slot, 6, -WIN, WIN, 0),
+            Probe::Lower(WIN - 3, Some(2))
+        );
+    }
+
+    #[test]
+    fn dual_probe_restores_exact_score_at_either_edge() {
+        let probe = Probe::Both(10, 30, Some(2));
+        let (mut alpha, mut beta) = (-100, 100);
+        probe.tighten(&mut alpha, &mut beta);
+        assert_eq!((alpha, beta), (10, 30));
+        assert_eq!(
+            probe.resolve(10, Bound::Upper, Some(1)),
+            (10, Bound::Exact, Some(2))
+        );
+        assert_eq!(
+            probe.resolve(30, Bound::Lower, Some(5)),
+            (30, Bound::Exact, Some(5))
         );
     }
 

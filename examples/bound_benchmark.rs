@@ -54,6 +54,7 @@ fn main() {
                 ("original", BoundPolicy::Original),
                 ("merge", BoundPolicy::Merge),
                 ("tighten", BoundPolicy::Tighten),
+                ("dual", BoundPolicy::Dual),
             ] {
                 let mut engine = Engine::with_bound_policy(
                     capacity,

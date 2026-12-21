@@ -78,7 +78,7 @@ fn optimized_bounds_match_uncached_scores_across_root_changes() {
         endgame_empty_cells: 0,
     };
     for policy in [CachePolicy::DirectMapped, CachePolicy::TwoWay] {
-        for bound_policy in [BoundPolicy::Merge, BoundPolicy::Tighten] {
+        for bound_policy in [BoundPolicy::Merge, BoundPolicy::Tighten, BoundPolicy::Dual] {
             for capacity in [0, 1, 16, 1024] {
                 let mut engine = Engine::with_bound_policy(
                     capacity,
@@ -127,7 +127,7 @@ fn tightening_preserves_exact_endgame_proofs() {
             Evaluation::Classic,
             policy,
             SearchProfile::Advanced,
-            BoundPolicy::Tighten,
+            BoundPolicy::Dual,
         );
         let report = engine.search(&board, limits).unwrap();
         assert_eq!(report.solved, reference.solved);

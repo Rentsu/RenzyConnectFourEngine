@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 026
+## Build 027
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -20,6 +20,7 @@ An independent four-in-a-row engine written in Rust.
 - Reused bucket addresses across probe, move hint and recursive store
 - Optional same-depth bound merging with unchanged 16-byte cache entries
 - Optional cached-window tightening and exact proof restoration
+- Packed dual-bound transposition entries with full position keys
 - Iterative deepening with a shared node budget and legal fallback
 - MultiPV analysis with ranked root scores and verified principal variations
 - Same-depth move-quality review with mate-aware classification
@@ -46,7 +47,7 @@ An independent four-in-a-row engine written in Rust.
 - Human vs. engine terminal game
 - No third-party Rust dependencies
 
-## Build 026 cache experiments
+## Build 027 cache experiments
 
 The search computes the table bucket address once per node and reuses it
 for score probes, ordering hints and stores, including after recursive calls.
@@ -61,7 +62,7 @@ let engine = Engine::with_bound_policy(
     Evaluation::Classic,
     CachePolicy::DirectMapped,
     SearchProfile::Advanced,
-    BoundPolicy::Tighten,
+    BoundPolicy::Dual,
 );
 ```
 
@@ -78,6 +79,13 @@ search proves the opposite bound at the same score, the two proofs give an
 exact result. The lower-bound move is retained when available; the proof
 snapshot survives recursive cache replacement. Existing policies and all
 native entry points keep their previous behavior.
+
+Build 027 adds `Dual`, which retains the intersection of both bounds for the
+same position and depth. Two 18-bit position-relative scores share the existing
+score and tag fields, so entries remain 16 bytes with the full 64-bit key,
+search depth, move hint and generation intact. The probe can narrow both sides
+of the window or cut off with either bound. Equal bounds become exact;
+contradictory intervals are not fused. `Dual` is experimental and opt-in.
 
 ## Run
 
@@ -432,7 +440,7 @@ cargo test
 cargo build --release
 ```
 
-Build 026 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 027 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
