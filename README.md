@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 018
+## Build 019
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -190,7 +190,8 @@ depths. Depth zero has no scored lines and supplies a legal fallback column.
 Automatic exact endgame extension is supported through `EngineLimits`; an
 interrupted extension preserves the regular analysis. MultiPV is more costly
 than single-move search and does not change normal gameplay or its defaults.
-This build exposes analysis through Rust and the CLI; C/JNI APIs are unchanged.
+Analysis is available through Rust, the CLI and the [Java JNI wrapper](android/README.md).
+The scalar C ABI and existing JNI search methods are unchanged.
 
 ## Native integration
 
@@ -211,7 +212,7 @@ cargo test
 cargo build --release
 ```
 
-Build 018 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 019 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

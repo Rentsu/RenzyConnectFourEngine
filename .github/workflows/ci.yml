@@ -35,9 +35,10 @@ jobs:
       - name: Java JNI smoke test
         run: |
           mkdir -p /tmp/renzy-jni
-          javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni android/java/com/renzy/connectfour/RenzyConnectFourEngine.java tests/JniSmoke.java tests/JniBookSmoke.java
+          javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni android/java/com/renzy/connectfour/RenzyConnectFourEngine.java tests/JniSmoke.java tests/JniBookSmoke.java tests/JniMultiPvSmoke.java
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniSmoke
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniBookSmoke fallback
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniMultiPvSmoke
       - name: Benchmark against Build 009
         shell: bash
         run: |
@@ -170,6 +171,7 @@ jobs:
           RENZY_C4_BOOK_PATH="$PWD/target/opening/opening-book.bin" cargo +stable build --release --lib
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniSmoke
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniBookSmoke book
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniMultiPvSmoke
       - name: Compare evaluation speed with pinned Build 015
         shell: bash
         run: |
@@ -194,6 +196,7 @@ jobs:
           PY
           cargo +stable build --release --lib --manifest-path "$baseline/Cargo.toml"
           java -Xcheck:jni -Djava.library.path="$baseline/target/release" -cp /tmp/renzy-jni JniBookSmoke fallback
+          java -Xcheck:jni -Djava.library.path="$baseline/target/release" -cp /tmp/renzy-jni JniMultiPvSmoke legacy
       - uses: actions/upload-artifact@v4
         with:
           name: renzy-connect-four-performance-report

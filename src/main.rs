@@ -214,7 +214,7 @@ fn play(mode: Mode, book: Option<&OpeningBook>) -> io::Result<()> {
         Mode::Preset(level) => level.limits().cache_entries,
     });
 
-    println!("Renzy Connect Four — Build 018");
+    println!("Renzy Connect Four — Build 019");
     match mode {
         Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
         Mode::Preset(level) => {

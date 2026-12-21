@@ -43,7 +43,7 @@ jobs:
           "$bin/llvm-strip" --strip-unneeded "$lib"
           python3 android/check_elf.py "$lib"
           "$bin/llvm-nm" -D --defined-only "$lib" > symbols.txt
-          for method in ApiVersion Create Destroy ClearCache Search HasOpeningBook SearchWithBook; do
+          for method in ApiVersion Create Destroy ClearCache Search HasOpeningBook SearchWithBook HasMultiPv Analyze ReadAnalysis ReleaseAnalysis; do
             grep -q " Java_com_renzy_connectfour_RenzyConnectFourEngine_native${method}$" symbols.txt
           done
           grep -q ' renzy_c4_best_move$' symbols.txt

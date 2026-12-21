@@ -1,13 +1,21 @@
 //! Scalar JNI bridge. JNI environment and class pointers are never dereferenced.
 
 use crate::native::decode_history;
-use crate::{BookMove, Engine, EngineLimits, EngineReport, OpeningBook, SolvedOutcome, StopReason};
+use crate::{
+    AnalysisLine, AnalysisReport, BookMove, Engine, EngineLimits, EngineReport, OpeningBook,
+    SolvedOutcome, StopReason,
+};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-type Session = Arc<Mutex<Engine>>;
+struct SessionState {
+    engine: Engine,
+    analysis: Option<AnalysisReport>,
+}
+
+type Session = Arc<Mutex<SessionState>>;
 struct Registry {
     next_handle: i64,
     engines: HashMap<i64, Session>,
@@ -53,18 +61,26 @@ fn pack_book(hit: BookMove) -> i64 {
         | (1 << 54)
 }
 
-fn pack(report: EngineReport) -> i64 {
-    let stop = match report.stop_reason {
+fn stop_code(reason: StopReason) -> i64 {
+    match reason {
         StopReason::Completed => 0,
         StopReason::NodeBudget => 1,
         StopReason::TimeLimit => 2,
-    };
-    let (outcome, distance) = match report.solved {
+    }
+}
+
+fn outcome_code(solved: Option<SolvedOutcome>) -> (i64, u8) {
+    match solved {
         None => (0, 0),
         Some(SolvedOutcome::WinIn(n)) => (1, n),
         Some(SolvedOutcome::Draw) => (2, 0),
         Some(SolvedOutcome::LossIn(n)) => (3, n),
-    };
+    }
+}
+
+fn pack(report: EngineReport) -> i64 {
+    let stop = stop_code(report.stop_reason);
+    let (outcome, distance) = outcome_code(report.solved);
     (report.result.column as i64)
         | (i64::from(report.completed_depth) << 3)
         | (stop << 9)
@@ -100,7 +116,10 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeC
     registry.next_handle = next;
     registry.engines.insert(
         handle,
-        Arc::new(Mutex::new(Engine::new(cache_entries as usize))),
+        Arc::new(Mutex::new(SessionState {
+            engine: Engine::new(cache_entries as usize),
+            analysis: None,
+        })),
     );
     handle
 }
@@ -125,10 +144,11 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeC
     let Some(session) = lookup(handle) else {
         return 0;
     };
-    let Ok(mut engine) = session.lock() else {
+    let Ok(mut state) = session.lock() else {
         return 0;
     };
-    engine.clear_cache();
+    state.engine.clear_cache();
+    state.analysis = None;
     1
 }
 
@@ -220,9 +240,10 @@ fn search_impl(
     let Some(session) = lookup(handle) else {
         return -1;
     };
-    let Ok(mut engine) = session.lock() else {
+    let Ok(mut state) = session.lock() else {
         return -1;
     };
+    state.analysis = None;
     if use_book && node_budget > 0 && time_millis != 0 {
         if let Some(hit) = opening_book()
             .filter(|book| i32::from(book.depth()) == max_depth)
@@ -237,5 +258,201 @@ fn search_impl(
         time_limit: (time_millis >= 0).then(|| Duration::from_millis(time_millis as u64)),
         endgame_empty_cells: endgame_empty_cells as u8,
     };
-    engine.search(&board, limits).map_or(-1, pack)
+    state.engine.search(&board, limits).map_or(-1, pack)
+}
+
+// Additive scalar MultiPV ABI. JNI version 1 and all existing symbols keep
+// their original encodings. The Java wrapper reads and releases a bounded
+// snapshot under its session monitor; no JNI arrays or raw pointers are used.
+fn pack_analysis_header(report: &AnalysisReport) -> i64 {
+    (report.fallback_column as i64)
+        | (i64::from(report.completed_depth) << 3)
+        | (stop_code(report.stop_reason) << 9)
+        | ((report.lines.len() as i64) << 11)
+}
+
+fn pack_analysis_line(line: &AnalysisLine) -> i64 {
+    let (outcome, distance) = outcome_code(line.solved);
+    (line.column as i64)
+        | ((line.pv.len() as i64) << 3)
+        | (outcome << 9)
+        | (i64::from(distance) << 11)
+        | (i64::from(line.score as u32) << 17)
+}
+
+fn pack_pv_word(pv: &[usize], offset: usize) -> i64 {
+    pv.iter()
+        .skip(offset)
+        .take(21)
+        .enumerate()
+        .fold(0, |word, (index, &column)| {
+            word | ((column as i64) << (index * 3))
+        })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeHasMultiPv(
+    _env: *mut c_void,
+    _class: *mut c_void,
+) -> i32 {
+    1
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeAnalyze(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    handle: i64,
+    low: i64,
+    high: i64,
+    count: i32,
+    max_depth: i32,
+    node_budget: i64,
+    time_millis: i64,
+    endgame_empty_cells: i32,
+    max_lines: i32,
+) -> i64 {
+    let Some(session) = lookup(handle) else {
+        return -1;
+    };
+    let Ok(mut state) = session.lock() else {
+        return -1;
+    };
+    state.analysis = None;
+    if !(0..=42).contains(&count)
+        || !(1..=10).contains(&max_depth)
+        || node_budget < 0
+        || time_millis < -1
+        || !(0..=42).contains(&endgame_empty_cells)
+        || !(1..=7).contains(&max_lines)
+    {
+        return -1;
+    }
+    let Some(board) = decode_history(low as u64, high as u64, count as u32) else {
+        return -1;
+    };
+    let limits = EngineLimits {
+        max_depth: max_depth as u8,
+        node_budget: node_budget as u64,
+        time_limit: (time_millis >= 0).then(|| Duration::from_millis(time_millis as u64)),
+        endgame_empty_cells: endgame_empty_cells as u8,
+    };
+    let Some(report) = state.engine.analyze(&board, limits, max_lines as usize) else {
+        return -1;
+    };
+    let header = pack_analysis_header(&report);
+    state.analysis = Some(report);
+    header
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeReadAnalysis(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    handle: i64,
+    field: i32,
+    index: i32,
+) -> i64 {
+    let Some(session) = lookup(handle) else {
+        return -1;
+    };
+    let Ok(state) = session.lock() else {
+        return -1;
+    };
+    let Some(report) = &state.analysis else {
+        return -1;
+    };
+
+    // All counters are at most the nonnegative signed JNI node budget.
+    match field {
+        0 => report.total_nodes as i64,
+        1 => report.cache_hits as i64,
+        2 => report.cache_cutoffs as i64,
+        3..=5 => {
+            let Some(line) = report.lines.get(index as usize) else {
+                return -1;
+            };
+            match field {
+                3 => pack_analysis_line(line),
+                4 => pack_pv_word(&line.pv, 0),
+                _ => pack_pv_word(&line.pv, 21),
+            }
+        }
+        _ => -1,
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeReleaseAnalysis(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    handle: i64,
+) {
+    if let Some(session) = lookup(handle) {
+        if let Ok(mut state) = session.lock() {
+            state.analysis = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_analysis_supports_signed_scores_and_two_pv_words() {
+        let pv: Vec<_> = (0..42).map(|index| index % 7).collect();
+        let line = AnalysisLine {
+            column: 0,
+            score: -99_958,
+            solved: Some(SolvedOutcome::LossIn(42)),
+            pv,
+        };
+        let packed = pack_analysis_line(&line);
+        assert_eq!((packed >> 17) as i32, line.score);
+        assert_eq!((packed >> 3) & 63, 42);
+        assert_eq!((packed >> 9) & 3, 3);
+        assert_eq!((packed >> 11) & 63, 42);
+
+        for index in 0..42 {
+            let word = pack_pv_word(&line.pv, if index < 21 { 0 } else { 21 });
+            assert_eq!(((word >> (3 * (index % 21))) & 7) as usize, line.pv[index]);
+        }
+    }
+
+    #[test]
+    fn analysis_snapshot_is_bounded_to_its_session_and_released() {
+        let null = std::ptr::null_mut();
+        let handle =
+            Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeCreate(null, null, 0);
+        let other =
+            Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeCreate(null, null, 0);
+        let header = Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeAnalyze(
+            null, null, handle, 0, 0, 0, 2, 10_000, -1, 0, 3,
+        );
+        assert_eq!((header >> 11) & 7, 3);
+        let read = |handle, field, index| {
+            Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeReadAnalysis(
+                null, null, handle, field, index,
+            )
+        };
+        assert!(read(handle, 0, 0) > 0);
+        assert_eq!(read(handle, 3, -1), -1);
+        assert_eq!(read(handle, 3, 3), -1);
+        assert_eq!(read(handle, 6, 0), -1);
+        assert_eq!(read(other, 0, 0), -1);
+        Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeReleaseAnalysis(null, null, handle);
+        assert_eq!(read(handle, 0, 0), -1);
+
+        let header = Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeAnalyze(
+            null, null, handle, 0, 0, 0, 2, 10_000, -1, 0, 3,
+        );
+        assert!(header >= 0);
+        Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeClearCache(null, null, handle);
+        assert_eq!(read(handle, 0, 0), -1);
+        Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeDestroy(null, null, handle);
+        Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeDestroy(null, null, other);
+        assert_eq!(read(handle, 0, 0), -1);
+    }
 }

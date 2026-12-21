@@ -89,3 +89,50 @@ output directory, preserving a dependency-free Rust crate.
 
 Renzy Arcade's existing source integration is unchanged until the new wrapper
 and binary are explicitly imported and `searchWithBook` is selected.
+
+
+## MultiPV analysis (Build 019)
+
+A matching Build 019 wrapper and ARM64 shared library expose ranked moves,
+scores, and optimal continuations using the same native session:
+
+```java
+if (RenzyConnectFourEngine.hasMultiPv()) {
+    RenzyConnectFourEngine.AnalysisResult analysis =
+            engine.analyze(history, 8, 100_000, 150, 0, 3);
+    if (analysis != null) {
+        for (RenzyConnectFourEngine.AnalysisLine line : analysis.getLines()) {
+            int column = line.column;
+            int score = line.score;
+            int[] pv = line.getPv(); // Zero-based columns, root move first.
+            // Render ranked moves and hints on the UI thread.
+        }
+        int legalFallback = analysis.fallbackColumn;
+    }
+}
+```
+
+Arguments after the history are depth (1–10), node budget, time in ms,
+exact endgame threshold (0 disables automatic extension), and line count
+(1–7). An overload omits the threshold and uses the default of 14.
+Analysis evaluates all legal root moves before selecting the requested
+number; fewer lines may be available if columns are full. All lines are
+from the same completed depth. A depth-zero result contains no scored lines
+and a legal fallback column; otherwise fallbackColumn is the top-ranked
+move. Scores, outcome and mate distance are relative to the original side
+to move. The result also exposes totalNodes, cacheHits, cacheCutoffs,
+completedDepth and stopReason.
+
+Like regular search, analysis is synchronized and must run on a worker
+thread. It can require more nodes than single-move search, and does not use
+the opening book. Copy the returned Java result to the UI thread only if the
+board is still current. Results are immutable snapshots and may be retained
+after subsequent searches or close(); array getters return copies. Native
+snapshots are released immediately after decoding. No extra libraries or
+JNI array pointers are required.
+
+The JNI API version stays 1; existing search and opening-book methods keep
+their existing formats. When a compatible older native library is installed,
+hasMultiPv() returns false and analyze() throws UnsupportedOperationException;
+normal search remains available. Renzy Arcade itself is unchanged until the
+updated wrapper and binary are imported and the app calls analyze().
