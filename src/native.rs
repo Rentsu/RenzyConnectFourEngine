@@ -1,4 +1,4 @@
-//! Scalar-only C ABI for a future JNI bridge. No borrowed pointers or handles.
+//! Scalar-only C ABI. No borrowed pointers or handles.
 
 use crate::{search_adaptive, Board, SearchLimits, WIDTH};
 
@@ -19,18 +19,9 @@ pub extern "C" fn renzy_c4_best_move(
     max_depth: u8,
     node_budget: u64,
 ) -> i32 {
-    if count > 42 {
+    let Some(board) = decode_history(low, high, count) else {
         return -1;
-    }
-
-    let mut board = Board::new();
-    for index in 0..count {
-        let word = if index < 21 { low } else { high };
-        let column = ((word >> (3 * (index % 21))) & 7) as usize;
-        if column >= WIDTH || board.play(column).is_err() {
-            return -1;
-        }
-    }
+    };
 
     let limits = SearchLimits {
         max_depth,
@@ -39,4 +30,20 @@ pub extern "C" fn renzy_c4_best_move(
     };
 
     search_adaptive(&board, limits).map_or(-1, |report| report.result.column as i32)
+}
+
+pub(crate) fn decode_history(low: u64, high: u64, count: u32) -> Option<Board> {
+    if count > 42 {
+        return None;
+    }
+
+    let mut board = Board::new();
+    for index in 0..count {
+        let word = if index < 21 { low } else { high };
+        let column = ((word >> (3 * (index % 21))) & 7) as usize;
+        if column >= WIDTH || board.play(column).is_err() {
+            return None;
+        }
+    }
+    Some(board)
 }

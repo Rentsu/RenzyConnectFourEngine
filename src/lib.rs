@@ -2,6 +2,7 @@
 
 mod board;
 mod difficulty;
+mod jni;
 pub mod native;
 mod search;
 mod table;

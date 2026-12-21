@@ -1,0 +1,50 @@
+name: Android ARM64
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: '28.2.13676358'
+      TARGET: aarch64-linux-android
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust target
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable "$TARGET"
+      - name: Install Android NDK
+        run: sdkmanager --install "ndk;$NDK_VERSION"
+      - name: Build ARM64 shared library
+        shell: bash
+        run: |
+          bin="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android23-clang"
+          export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+          cargo +stable build --release --lib --target "$TARGET"
+          lib="target/$TARGET/release/librenzy_connect_four.so"
+          "$bin/llvm-strip" --strip-unneeded "$lib"
+          python3 android/check_elf.py "$lib"
+          "$bin/llvm-nm" -D --defined-only "$lib" > symbols.txt
+          for method in ApiVersion Create Destroy ClearCache Search; do
+            grep -q " Java_com_renzy_connectfour_RenzyConnectFourEngine_native${method}$" symbols.txt
+          done
+          grep -q ' renzy_c4_best_move$' symbols.txt
+          grep -q ' renzy_c4_api_version$' symbols.txt
+          mkdir -p android-dist/jniLibs/arm64-v8a
+          cp "$lib" android-dist/jniLibs/arm64-v8a/
+          cp -r android/java android-dist/
+          cp android/README.md android/consumer-rules.pro android-dist/
+          cp symbols.txt android-dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-android-arm64-v8a
+          path: android-dist/
+          if-no-files-found: error

@@ -1,0 +1,60 @@
+# Android integration
+
+The Android workflow produces **arm64-v8a** only (API 23+). There is no
+ARMv7, x86 or x86_64 Android binary. Download the artifact named
+`renzy-connect-four-android-arm64-v8a` from a successful Android ARM64
+workflow run.
+
+## Installation
+
+- Copy `jniLibs/arm64-v8a/librenzy_connect_four.so` into your Android project's
+  `app/src/main/jniLibs/arm64-v8a/` directory (or your builder's equivalent).
+- Copy `java/com/renzy/connectfour/RenzyConnectFourEngine.java` into the Java
+  source root, preserving its package name.
+- If minifying, include `consumer-rules.pro` in the application's R8 rules.
+- Restrict the app's ABI filters to `arm64-v8a` if all its other libraries support it.
+
+## Use
+
+```java
+import com.renzy.connectfour.RenzyConnectFourEngine;
+
+// Keep one engine for the lifetime of a game screen or worker.
+RenzyConnectFourEngine engine = new RenzyConnectFourEngine();
+
+// On a background thread, using a snapshot of the move history:
+int[] history = {3, 2, 3, 2};
+RenzyConnectFourEngine.SearchResult result =
+        engine.search(history, 8, 40_000, 150);
+if (result != null) {
+    int aiColumn = result.column; // Zero-based, 0..6.
+    // Post this result to the UI thread; discard it if the game has changed.
+}
+
+// After the last search finishes, release the native cache:
+engine.close();
+```
+
+Use depth 1–10, a nonnegative node budget, and a time limit in milliseconds
+(`-1` disables the time limit). The optional fifth argument is the exact
+endgame threshold (0 disables automatic proof, up to 42 enables it earlier).
+The engine returns a legal fallback if a limit is reached before depth 1.
+A null result denotes an impossible or terminal history; malformed arguments
+throw IllegalArgumentException. A closed engine cannot be reused. Search and
+close are synchronized; close waits for the active search, so do not call it
+on the UI thread if a long search is running.
+
+Scores are from the side-to-move perspective. A depth-zero score is unknown.
+The outcome field distinguishes proven wins, draws and losses from unknown
+results; mateDistance counts individual moves for wins and losses only.
+
+## 16 KiB pages
+
+The workflow uses NDK r28, explicit linker alignment flags and an AArch64 ELF
+LOAD-segment check. This tests the native binary, not the completed APK.
+The application must also package all native libraries with appropriate
+alignment and be tested on an Android device or emulator with 16 KiB pages.
+See [Android's page-size guidance](https://developer.android.com/guide/practices/page-sizes).
+
+The Rust library is also exercised through real JNI on a desktop JVM in CI;
+that does not constitute an Android device runtime test.

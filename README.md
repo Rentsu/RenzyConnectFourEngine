@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 010
+## Build 011
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -24,7 +24,8 @@ An independent four-in-a-row engine written in Rust.
 - Budgeted exact endgame solver with mate-distance pruning and solved-position caching
 - Reusable engine sessions with persistent in-memory transposition tables
 - Shared node/time limits and automatic endgame proofs
-- Scalar C ABI and native library target for JNI integration
+- Scalar C ABI and dependency-free Java JNI bridge
+- ARM64-only Android build artifact with 16 KiB ELF alignment checks
 - Five named difficulty levels
 - Human vs. engine terminal game
 - No third-party Rust dependencies
@@ -150,9 +151,10 @@ overhead. Existing standalone search APIs retain their behavior. The named CLI p
 `cargo build --release --lib` builds the Rust library and a native shared
 library. The scalar C ABI in `include/renzy_connect_four.h` is suitable
 for wrapping with Android JNI. It accepts packed move sequences and supplies
-a legal column or an error sentinel. It is stateless; persistent engine
-sessions use the Rust API. Android ABI cross-compilation and Java/JNI
-bindings are not included yet.
+a legal column or an error sentinel. The C ABI is stateless; Java JNI and Rust sessions retain their caches.
+
+For Android, use the [Java wrapper and ARM64 build instructions](android/README.md).
+The Android ARM64 workflow packages the shared library and Java sources.
 
 ## Checks
 
@@ -163,7 +165,7 @@ cargo test
 cargo build --release
 ```
 
-Build 010 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. A scalar C ABI is available for a future Android JNI bridge.
+Build 011 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
@@ -198,4 +200,4 @@ let result = search_with_cache(&Board::new(), 8, 65_536).unwrap();
 println!("{} hits, {} saved searches", result.cache_hits, result.cache_cutoffs);
 ```
 
-The default table has 65,536 entries (about 1 MiB of entry storage). Pass 0 to disable it. The table is recreated for every search; it is not persisted between turns.
+The default table has 65,536 entries (about 1 MiB of entry storage). Pass 0 to disable it. Standalone searches recreate the table for every search; reusable sessions keep it between turns.

@@ -28,6 +28,15 @@ jobs:
         run: |
           cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/native_smoke.c -Ltarget/release -lrenzy_connect_four -Wl,-rpath,"$PWD/target/release" -o /tmp/renzy-native-smoke
           /tmp/renzy-native-smoke
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Java JNI smoke test
+        run: |
+          mkdir -p /tmp/renzy-jni
+          javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni android/java/com/renzy/connectfour/RenzyConnectFourEngine.java tests/JniSmoke.java
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniSmoke
       - name: Benchmark against Build 009
         shell: bash
         run: |
