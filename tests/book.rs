@@ -78,7 +78,9 @@ fn invalid_configuration_and_corrupt_books_are_rejected() {
     missing.truncate(missing.len() - 16);
     missing[8..12].copy_from_slice(&4u32.to_le_bytes());
     assert_eq!(
-        OpeningBook::from_bytes(&missing).unwrap().validate_coverage(),
+        OpeningBook::from_bytes(&missing)
+            .unwrap()
+            .validate_coverage(),
         Err(BookError::InvalidEntry)
     );
     let mut duplicate = bytes.clone();
