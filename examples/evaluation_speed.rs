@@ -27,6 +27,9 @@ fn main() {
                 checksum += i64::from(report.result.score);
             }
         }
-        println!("{sample},{nodes},{checksum},{}", start.elapsed().as_micros());
+        println!(
+            "{sample},{nodes},{checksum},{}",
+            start.elapsed().as_micros()
+        );
     }
 }

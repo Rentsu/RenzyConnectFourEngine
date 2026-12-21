@@ -855,8 +855,7 @@ fn evaluate_threats(own: u64, opponent: u64) -> i32 {
             + (bits & (column_mask(1) | column_mask(5))).count_ones() as i32
     };
     let weights = [0, 1, 9, 0, 0];
-    positional(own) - positional(opponent)
-        + threat_score(own, empty, legal, next_support)
+    positional(own) - positional(opponent) + threat_score(own, empty, legal, next_support)
         - threat_score(opponent, empty, legal, next_support)
         + window_score(own, opponent, weights)
 }
