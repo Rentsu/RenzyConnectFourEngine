@@ -12,7 +12,8 @@ jobs:
   arm64:
     runs-on: ubuntu-latest
     env:
-      NDK_VERSION: '28.2.13676358'
+      NDK_RELEASE: r30
+      NDK_SHA1: 5107f898313790e449e87eee2183d9a20602dee9
       TARGET: aarch64-linux-android
     steps:
       - uses: actions/checkout@v4
@@ -21,11 +22,17 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup target add --toolchain stable "$TARGET"
       - name: Install Android NDK
-        run: sdkmanager --install "ndk;$NDK_VERSION"
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/android-ndk.zip"
+          curl --fail --location --retry 3 --output "$archive" "https://dl.google.com/android/repository/android-ndk-$NDK_RELEASE-linux.zip"
+          echo "$NDK_SHA1  $archive" | sha1sum --check
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          echo "NDK_HOME=$RUNNER_TEMP/android-ndk-$NDK_RELEASE" >> "$GITHUB_ENV"
       - name: Build ARM64 shared library
         shell: bash
         run: |
-          bin="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android23-clang"
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
           cargo +stable build --release --lib --target "$TARGET"

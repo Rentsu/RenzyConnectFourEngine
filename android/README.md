@@ -50,7 +50,7 @@ results; mateDistance counts individual moves for wins and losses only.
 
 ## 16 KiB pages
 
-The workflow uses NDK r28, explicit linker alignment flags and an AArch64 ELF
+The workflow uses NDK r30, explicit linker alignment flags and an AArch64 ELF
 LOAD-segment check. This tests the native binary, not the completed APK.
 The application must also package all native libraries with appropriate
 alignment and be tested on an Android device or emulator with 16 KiB pages.

@@ -57,9 +57,7 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeC
     if !(0..=(1 << 20)).contains(&cache_entries) {
         return 0;
     }
-    let next = NEXT_HANDLE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-        n.checked_add(1)
-    });
+    let next = NEXT_HANDLE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
     let Ok(handle) = next else {
         return 0;
     };
