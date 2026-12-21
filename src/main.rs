@@ -1,6 +1,5 @@
 use renzy_connect_four::{
-    best_move, solve_endgame, Board, Difficulty, Engine, Outcome, Player, HEIGHT,
-    WIDTH,
+    best_move, solve_endgame, Board, Difficulty, Engine, Outcome, Player, HEIGHT, WIDTH,
 };
 use std::io::{self, Write};
 use std::process::ExitCode;

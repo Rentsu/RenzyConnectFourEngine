@@ -152,7 +152,11 @@ fn endgames() -> Vec<EndgameCase> {
             break;
         }
     }
-    assert_eq!(result.len(), ENDGAMES, "insufficient discriminating endgames");
+    assert_eq!(
+        result.len(),
+        ENDGAMES,
+        "insufficient discriminating endgames"
+    );
     result
 }
 
@@ -283,10 +287,7 @@ fn main() -> io::Result<()> {
         positions,
         "profile,history,optimal_wdl,chosen_wdl,column,nodes,depth"
     )?;
-    writeln!(
-        summary,
-        "profile,optimal,total,nodes,depth_sum,interrupted"
-    )?;
+    writeln!(summary, "profile,optimal,total,nodes,depth_sum,interrupted")?;
     for profile in profiles {
         let mut optimal = 0;
         let mut work = Work::default();
@@ -317,7 +318,10 @@ fn main() -> io::Result<()> {
             "{},{optimal},{ENDGAMES},{},{},{}",
             profile.name, work.nodes, work.depth, work.interrupted
         )?;
-        println!("{}: {optimal}/{ENDGAMES} optimal W/D/L choices", profile.name);
+        println!(
+            "{}: {optimal}/{ENDGAMES} optimal W/D/L choices",
+            profile.name
+        );
     }
     games.flush()?;
     matches.flush()?;
