@@ -289,8 +289,9 @@ impl Table {
         }
 
         let Slot { key, index } = slot;
-        let matches =
-            |entry: Entry| entry.bound() != Bound::Empty && entry.key == key && entry.depth == depth;
+        let matches = |entry: Entry| {
+            entry.bound() != Bound::Empty && entry.key == key && entry.depth == depth
+        };
         let index = if matches(self.entries[index]) {
             index
         } else if self.ways == 2 && matches(self.entries[index + 1]) {
@@ -470,7 +471,10 @@ impl Table {
             return;
         }
 
-        if let Some(empty) = bucket.iter_mut().find(|entry| entry.bound() == Bound::Empty) {
+        if let Some(empty) = bucket
+            .iter_mut()
+            .find(|entry| entry.bound() == Bound::Empty)
+        {
             *empty = incoming;
             return;
         }
@@ -508,11 +512,7 @@ fn merge_intervals(old: Entry, incoming: Entry) -> Entry {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
-    let lower_entry = if new_lower > old_lower {
-        incoming
-    } else {
-        old
-    };
+    let lower_entry = if new_lower > old_lower { incoming } else { old };
     match (lower, upper) {
         (Some(lo), Some(hi)) if lo <= hi => Entry {
             generation: incoming.generation,
