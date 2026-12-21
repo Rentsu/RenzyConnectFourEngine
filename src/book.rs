@@ -174,7 +174,9 @@ impl OpeningBook {
         }
 
         let mut entries: Vec<Entry> = Vec::with_capacity(count);
-        for chunk in bytes[HEADER_SIZE..].chunks_exact(ENTRY_SIZE) {
+        for index in 0..count {
+            let start = HEADER_SIZE + index * ENTRY_SIZE;
+            let chunk = &bytes[start..start + ENTRY_SIZE];
             let key = u64::from_le_bytes(chunk[..8].try_into().unwrap());
             let score = i32::from_le_bytes(chunk[8..12].try_into().unwrap());
             let column = chunk[12];
