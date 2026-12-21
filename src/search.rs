@@ -1,6 +1,6 @@
 //! Depth-limited negamax search with alpha-beta pruning.
 
-use crate::table::{Bound, BoundPolicy, CachePolicy, Table};
+use crate::table::{Bound, BoundPolicy, CachePolicy, Probe, Table};
 use crate::{Board, Outcome, HEIGHT, WIDTH};
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
@@ -941,7 +941,8 @@ impl SearchContext {
         let (key, reflected) = board.canonical_position_key();
 
         let slot = self.table.slot(key);
-        if let Some(score) = self.table.probe_at(slot, depth, alpha, beta, ply) {
+        let probe = self.table.probe_at(slot, depth, alpha, beta, ply);
+        if let Probe::Cutoff(score) = probe {
             return Some(score);
         }
 
@@ -964,6 +965,7 @@ impl SearchContext {
             return Some(score);
         }
 
+        probe.tighten(&mut alpha, &mut beta);
         let original_alpha = alpha;
         let mut best = -INF;
         let mut best_column = None;
@@ -1011,6 +1013,7 @@ impl SearchContext {
         };
 
         let canonical_column = best_column.map(|column| orient_column(column, reflected));
+        let (best, bound, canonical_column) = probe.resolve(best, bound, canonical_column);
         self.table.store_at(
             slot,
             depth,
@@ -1693,6 +1696,32 @@ mod tests {
         assert_eq!(context.ordered_columns(Some(3), 4, 1)[..3], [3, 6, 0]);
         assert_eq!(context.ordered_columns(None, 4, 3)[0], 0);
         assert_eq!(context.ordered_columns(None, 1, 1), ORDER);
+    }
+
+    #[test]
+    fn narrowing_restores_exact_scores_after_a_cached_bound() {
+        let board = Board::new();
+        let depth = 4;
+        let (key, _) = board.canonical_position_key();
+        let mut reference = SearchContext::new(0, None, SearchOptions::default());
+        let exact = reference.negamax(&board, depth, 0, -INF, INF).unwrap();
+        for policy in [CachePolicy::DirectMapped, CachePolicy::TwoWay] {
+            for bound in [Bound::Lower, Bound::Upper] {
+                let mut context = SearchContext::with_policy(
+                    1024,
+                    Some(100_000),
+                    SearchOptions::default(),
+                    policy,
+                );
+                context.table.set_bound_policy(BoundPolicy::Tighten);
+                context.table.store(key, depth, exact, bound, None);
+                assert_eq!(context.negamax(&board, depth, 0, -INF, INF), Some(exact));
+                assert_eq!(context.table.probe(key, depth, -INF, INF, 0), Some(exact));
+                let nodes = context.nodes;
+                assert_eq!(context.negamax(&board, depth, 0, -INF, INF), Some(exact));
+                assert_eq!(context.nodes, nodes + 1);
+            }
+        }
     }
 
     #[test]

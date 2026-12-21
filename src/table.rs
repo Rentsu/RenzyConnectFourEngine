@@ -50,6 +50,47 @@ pub enum BoundPolicy {
     Original,
     /// Retain tighter bounds and promote equal opposite bounds to exact scores.
     Merge,
+    /// Merge bounds and narrow the search window with usable non-cutting bounds.
+    Tighten,
+}
+
+/// A same-depth cache probe distinguishes cutoffs from useful partial bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Probe {
+    Miss,
+    Cutoff(i32),
+    Lower(i32, Option<usize>),
+    Upper(i32),
+}
+
+impl Probe {
+    /// Restrict a still-open window. Partial bounds are strictly inside it.
+    pub fn tighten(self, alpha: &mut i32, beta: &mut i32) {
+        match self {
+            Self::Lower(score, _) => *alpha = score,
+            Self::Upper(score) => *beta = score,
+            _ => {}
+        }
+    }
+
+    /// Combine the saved proof with the result of the narrowed search. The
+    /// old entry may have been evicted by recursion, so use the snapshot.
+    pub fn resolve(
+        self,
+        score: i32,
+        bound: Bound,
+        column: Option<usize>,
+    ) -> (i32, Bound, Option<usize>) {
+        match self {
+            Self::Lower(lower, hint) if bound == Bound::Upper && score == lower => {
+                (lower, Bound::Exact, hint)
+            }
+            Self::Upper(upper) if bound == Bound::Lower && score == upper => {
+                (upper, Bound::Exact, column)
+            }
+            _ => (score, bound, column),
+        }
+    }
 }
 
 /// A bucket address for a particular key, valid across recursive searches.
@@ -164,19 +205,15 @@ impl Table {
 
     #[cfg(test)]
     pub fn probe(&mut self, key: u64, depth: u8, alpha: i32, beta: i32, ply: i32) -> Option<i32> {
-        self.probe_at(self.slot(key), depth, alpha, beta, ply)
+        match self.probe_at(self.slot(key), depth, alpha, beta, ply) {
+            Probe::Cutoff(score) => Some(score),
+            _ => None,
+        }
     }
 
-    pub fn probe_at(
-        &mut self,
-        slot: Slot,
-        depth: u8,
-        alpha: i32,
-        beta: i32,
-        ply: i32,
-    ) -> Option<i32> {
+    pub fn probe_at(&mut self, slot: Slot, depth: u8, alpha: i32, beta: i32, ply: i32) -> Probe {
         if self.entries.is_empty() {
-            return None;
+            return Probe::Miss;
         }
 
         let Slot { key, index } = slot;
@@ -187,7 +224,7 @@ impl Table {
         } else if self.ways == 2 && matches(self.entries[index + 1]) {
             index + 1
         } else {
-            return None;
+            return Probe::Miss;
         };
         let entry = self.entries[index];
         if self.ways == 2 {
@@ -205,10 +242,21 @@ impl Table {
 
         if usable {
             self.cutoffs += 1;
-            Some(score)
-        } else {
-            None
+            return Probe::Cutoff(score);
         }
+        if self.bound_policy == BoundPolicy::Tighten {
+            match entry.bound {
+                Bound::Lower if score > alpha => {
+                    return Probe::Lower(
+                        score,
+                        (entry.best_column < 7).then_some(usize::from(entry.best_column)),
+                    );
+                }
+                Bound::Upper if score < beta => return Probe::Upper(score),
+                _ => {}
+            }
+        }
+        Probe::Miss
     }
 
     /// Reuse hints from the same depth parity to reduce horizon oscillation.
@@ -288,7 +336,7 @@ impl Table {
             if old.key == key && old.depth == depth && old.bound == Bound::Exact {
                 return;
             }
-            self.entries[index] = if self.bound_policy == BoundPolicy::Merge
+            self.entries[index] = if self.bound_policy != BoundPolicy::Original
                 && old.bound != Bound::Empty
                 && old.key == key
                 && old.depth == depth
@@ -305,7 +353,7 @@ impl Table {
             .iter_mut()
             .find(|entry| entry.bound != Bound::Empty && entry.key == key && entry.depth == depth)
         {
-            if self.bound_policy == BoundPolicy::Merge {
+            if self.bound_policy != BoundPolicy::Original {
                 *old = merge_bounds(*old, incoming);
                 return;
             }
@@ -463,7 +511,7 @@ mod tests {
         let slot = table.slot(10);
         table.store_at(slot, 4, 20, Bound::Lower, Some(3));
         table.store(11, 4, 25, Bound::Exact, Some(2));
-        assert_eq!(table.probe_at(slot, 4, -100, 100, 0), None);
+        assert_eq!(table.probe_at(slot, 4, -100, 100, 0), Probe::Miss);
         assert_eq!(table.move_hint_at(slot, 4), None);
         table.store_at(slot, 4, 30, Bound::Exact, Some(4));
         assert_eq!(table.probe(10, 4, -100, 100, 0), Some(30));
@@ -510,6 +558,58 @@ mod tests {
             assert_eq!(table.probe(10, 4, -100, 100, 0), None);
             assert_eq!(std::mem::size_of::<Entry>(), 16);
         }
+    }
+
+    #[test]
+    fn tightening_only_uses_strictly_internal_same_depth_bounds() {
+        for policy in [CachePolicy::DirectMapped, CachePolicy::TwoWay] {
+            let mut table = Table::with_policy(2, policy);
+            table.set_bound_policy(BoundPolicy::Tighten);
+            let slot = table.slot(10);
+            table.store_at(slot, 4, 20, Bound::Lower, Some(3));
+            assert_eq!(table.probe_at(slot, 4, 20, 40, 0), Probe::Miss);
+            assert_eq!(table.probe_at(slot, 4, 0, 20, 0), Probe::Cutoff(20));
+            let probe = table.probe_at(slot, 4, 0, 40, 0);
+            assert_eq!(probe, Probe::Lower(20, Some(3)));
+            let (mut alpha, mut beta) = (0, 40);
+            probe.tighten(&mut alpha, &mut beta);
+            assert_eq!((alpha, beta), (20, 40));
+            assert_eq!(table.probe_at(slot, 2, 0, 40, 0), Probe::Miss);
+            assert_eq!(table.probe(11, 4, 0, 40, 0), None);
+            assert_eq!(table.cutoffs, 1);
+
+            table.store_at(slot, 4, 30, Bound::Upper, Some(4));
+            let probe = table.probe_at(slot, 4, 0, 40, 0);
+            assert_eq!(probe, Probe::Upper(30));
+            probe.tighten(&mut alpha, &mut beta);
+            assert_eq!((alpha, beta), (20, 30));
+        }
+    }
+
+    #[test]
+    fn saved_proof_restores_exact_score_only_when_bounds_meet() {
+        let lower = Probe::Lower(20, Some(3));
+        assert_eq!(
+            lower.resolve(20, Bound::Upper, Some(5)),
+            (20, Bound::Exact, Some(3))
+        );
+        assert_eq!(
+            lower.resolve(25, Bound::Exact, Some(5)),
+            (25, Bound::Exact, Some(5))
+        );
+        let upper = Probe::Upper(30);
+        assert_eq!(
+            upper.resolve(30, Bound::Lower, Some(5)),
+            (30, Bound::Exact, Some(5))
+        );
+        assert_eq!(
+            upper.resolve(25, Bound::Upper, Some(5)),
+            (25, Bound::Upper, Some(5))
+        );
+        assert_eq!(
+            Probe::Lower(20, None).resolve(20, Bound::Upper, Some(5)),
+            (20, Bound::Exact, None)
+        );
     }
 
     #[test]

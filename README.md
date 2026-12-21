@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 025
+## Build 026
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -19,6 +19,7 @@ An independent four-in-a-row engine written in Rust.
 - Exact, lower and upper score bounds with cache collision verification
 - Reused bucket addresses across probe, move hint and recursive store
 - Optional same-depth bound merging with unchanged 16-byte cache entries
+- Optional cached-window tightening and exact proof restoration
 - Iterative deepening with a shared node budget and legal fallback
 - MultiPV analysis with ranked root scores and verified principal variations
 - Same-depth move-quality review with mate-aware classification
@@ -45,7 +46,7 @@ An independent four-in-a-row engine written in Rust.
 - Human vs. engine terminal game
 - No third-party Rust dependencies
 
-## Build 025 cache experiments
+## Build 026 cache experiments
 
 The search computes the table bucket address once per node and reuses it
 for score probes, ordering hints and stores, including after recursive calls.
@@ -60,7 +61,7 @@ let engine = Engine::with_bound_policy(
     Evaluation::Classic,
     CachePolicy::DirectMapped,
     SearchProfile::Advanced,
-    BoundPolicy::Merge,
+    BoundPolicy::Tighten,
 );
 ```
 
@@ -70,6 +71,13 @@ move hint. Unequal opposing bounds still use replacement; no extra per-entry
 storage is needed. Cache capacity and native ABI are unchanged. Compare
 identical-depth scores and timings with `cargo run --release --example bound_benchmark`.
 CI also compares bucket reuse against pinned Build 024 with identical node counts.
+
+The new `Tighten` policy includes merging and uses non-cutting, same-depth
+bounds strictly inside the alpha-beta window to narrow it. If the narrowed
+search proves the opposite bound at the same score, the two proofs give an
+exact result. The lower-bound move is retained when available; the proof
+snapshot survives recursive cache replacement. Existing policies and all
+native entry points keep their previous behavior.
 
 ## Run
 
@@ -424,7 +432,7 @@ cargo test
 cargo build --release
 ```
 
-Build 025 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 026 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
