@@ -375,9 +375,9 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeR
                 return -1;
             };
             match field {
-                3 => report
-                    .assess_move(line.column)
-                    .map_or(-1, |assessment| pack_analysis_line(line, assessment.quality)),
+                3 => report.assess_move(line.column).map_or(-1, |assessment| {
+                    pack_analysis_line(line, assessment.quality)
+                }),
                 4 => pack_pv_word(&line.pv, 0),
                 _ => pack_pv_word(&line.pv, 21),
             }

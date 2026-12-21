@@ -38,7 +38,10 @@ impl AnalysisReport {
             return None;
         }
         let best = self.lines.first()?;
-        let played = self.lines.iter().find(|line| line.column == played_column)?;
+        let played = self
+            .lines
+            .iter()
+            .find(|line| line.column == played_column)?;
         let score_loss = best.score.saturating_sub(played.score).max(0);
         Some(MoveAssessment {
             played_column,
@@ -54,11 +57,7 @@ impl AnalysisReport {
     }
 }
 
-fn classify(
-    loss: i32,
-    best: Option<SolvedOutcome>,
-    played: Option<SolvedOutcome>,
-) -> MoveQuality {
+fn classify(loss: i32, best: Option<SolvedOutcome>, played: Option<SolvedOutcome>) -> MoveQuality {
     use MoveQuality::*;
     use SolvedOutcome::*;
 
@@ -118,10 +117,7 @@ mod tests {
     fn proven_outcomes_override_heuristic_loss_thresholds() {
         assert_eq!(classify(100, Some(WinIn(1)), None), Mistake);
         assert_eq!(classify(99_999, Some(WinIn(1)), Some(Draw)), Blunder);
-        assert_eq!(
-            classify(199_997, Some(WinIn(1)), Some(LossIn(2))),
-            Blunder
-        );
+        assert_eq!(classify(199_997, Some(WinIn(1)), Some(LossIn(2))), Blunder);
         assert_eq!(classify(99_998, Some(Draw), Some(LossIn(2))), Blunder);
         assert_eq!(classify(99_998, None, Some(LossIn(2))), Blunder);
     }
@@ -133,9 +129,6 @@ mod tests {
         assert_eq!(classify(4, Some(WinIn(1)), Some(WinIn(5))), Good);
         assert_eq!(classify(8, Some(WinIn(1)), Some(WinIn(9))), Inaccuracy);
         assert_eq!(classify(4, Some(LossIn(8)), Some(LossIn(4))), Good);
-        assert_eq!(
-            classify(20, Some(LossIn(24)), Some(LossIn(4))),
-            Inaccuracy
-        );
+        assert_eq!(classify(20, Some(LossIn(24)), Some(LossIn(4))), Inaccuracy);
     }
 }
