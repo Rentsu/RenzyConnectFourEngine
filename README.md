@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 023
+## Build 024
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -24,6 +24,7 @@ An independent four-in-a-row engine written in Rust.
 - Score-only root analysis for faster game review without PV reconstruction
 - Exact mirror-score reuse at symmetric roots
 - Optional advanced search profile with mirror and mate-range pruning
+- Single-pass stable candidate ranking with precomputed priority keys
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
 - Principal variation search (PVS) for adaptive search
@@ -358,6 +359,24 @@ ranked analysis at two cache sizes. Node and timing gains vary by workload;
 the profile remains opt-in until device-level results justify a default
 change.
 
+## Lightweight move ordering
+
+Build 024 replaces the two stable ordering passes with one stack-based
+insertion pass over at most seven valid candidates. Each priority key is
+computed only once, preserving the previous PV/cache, threat, killer,
+history and center-first tie order. The single-candidate path avoids
+ranking altogether. No search depth, evaluation, proof or pruning rules
+are changed. Both search profiles benefit; the experimental Advanced
+profile remains opt-in.
+
+CI compares the candidate order against the previous stable sorting
+algorithm on seeded legal positions and compares actual engine workloads
+against pinned Build 023 (the same 85-position suite and cache sizes).
+The benchmark checks exact node-count parity and reports median time
+over three paired runs; timings are informational and not Android
+device measurements. Download the `renzy-connect-four-lightweight-report`
+artifact for the raw CSVs and summary.
+
 ## Native integration
 
 `cargo build --release --lib` builds the Rust library and a native shared
@@ -377,7 +396,7 @@ cargo test
 cargo build --release
 ```
 
-Build 023 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 024 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

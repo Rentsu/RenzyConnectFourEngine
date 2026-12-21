@@ -375,7 +375,7 @@ impl Engine {
         let remaining = MAX_PLIES as u8 - board.move_count();
         let moves = TacticalMoves::new(board, 2);
         let (fallback_column, _) =
-            ordered_children(board, 2, moves, ORDER, None, SearchProfile::Baseline).next()?;
+            ordered_children(board, 2, moves, OrderingHints::baseline()).next()?;
         let target = limits.max_depth.clamp(1, 10).min(remaining);
         let max_lines = max_lines.clamp(1, WIDTH);
         let mut lines = Vec::new();
@@ -505,11 +505,10 @@ fn extend_pv(
             .move_hint(key, depth)
             .map(|column| orient_column(column, reflected));
         let ply = pv.len();
-        let order = context.ordered_columns(hint, depth, ply);
+        let hints = context.ordering_hints(hint, depth, ply);
         let moves = TacticalMoves::new(&board, depth);
         let mut selected = None;
-        for (column, child) in ordered_children(&board, depth, moves, order, hint, context.profile)
-        {
+        for (column, child) in ordered_children(&board, depth, moves, hints) {
             let candidate = -context.negamax(&child, depth - 1, ply as i32 + 1, -INF, INF)?;
             if candidate == score {
                 selected = Some((column, child));
@@ -557,7 +556,7 @@ pub fn solve_endgame(
     let depth = MAX_PLIES as u8 - board.move_count();
     let moves = TacticalMoves::new(board, depth);
     let (fallback, _) =
-        ordered_children(board, depth, moves, ORDER, None, SearchProfile::Baseline).next()?;
+        ordered_children(board, depth, moves, OrderingHints::baseline()).next()?;
     let mut context =
         SearchContext::new(cache_entries, Some(node_budget), SearchOptions::default());
     context.exact_mode = true;
@@ -641,7 +640,7 @@ fn adaptive_with_context(
 ) -> Option<AdaptiveReport> {
     let moves = TacticalMoves::new(board, 2);
     let (column, _) =
-        ordered_children(board, 2, moves, ORDER, None, SearchProfile::Baseline).next()?;
+        ordered_children(board, 2, moves, OrderingHints::baseline()).next()?;
     let mut result = SearchResult {
         column,
         score: 0,
@@ -709,10 +708,9 @@ fn search_depth(
     let mut best = None;
     let mut best_score = -INF;
 
-    let order = context.ordered_columns(preferred, depth, 0);
+    let hints = context.ordering_hints(preferred, depth, 0);
     let moves = TacticalMoves::new(board, depth);
-    for (column, child) in ordered_children(board, depth, moves, order, preferred, context.profile)
-    {
+    for (column, child) in ordered_children(board, depth, moves, hints) {
         let score = context.child_score(&child, depth - 1, 1, alpha, beta, best.is_none())?;
 
         if score > best_score {
@@ -788,6 +786,24 @@ impl SearchContext {
         self.table.begin_search();
     }
 
+    fn ordering_hints(&self, preferred: Option<usize>, depth: u8, ply: usize) -> OrderingHints {
+        OrderingHints {
+            preferred,
+            profile: self.profile,
+            killers: if depth >= 2 && self.options.killer_moves {
+                self.killers[ply]
+            } else {
+                [WIDTH; 2]
+            },
+            history: if depth >= 2 && self.options.history_heuristic {
+                self.history[ply % 2]
+            } else {
+                [0; WIDTH]
+            },
+        }
+    }
+
+    #[cfg(test)]
     fn ordered_columns(&self, preferred: Option<usize>, depth: u8, ply: usize) -> [usize; WIDTH] {
         let mut order = ORDER;
         if depth >= 2 && (self.options.history_heuristic || self.options.killer_moves) {
@@ -942,10 +958,9 @@ impl SearchContext {
             None
         };
 
-        let order = self.ordered_columns(preferred, depth, ply as usize);
+        let hints = self.ordering_hints(preferred, depth, ply as usize);
 
-        for (column, child) in ordered_children(board, depth, moves, order, preferred, self.profile)
-        {
+        for (column, child) in ordered_children(board, depth, moves, hints) {
             let score = self.child_score(
                 &child,
                 depth - 1,
@@ -1116,28 +1131,91 @@ fn first_column(bits: u64) -> usize {
         .expect("ongoing position has a candidate")
 }
 
-/// Keep PV/cache priority, then prefer higher threat counts. The stable sort
-/// preserves existing heuristic and center-first tie ordering.
+#[derive(Clone, Copy)]
+struct OrderingHints {
+    preferred: Option<usize>,
+    profile: SearchProfile,
+    killers: [usize; 2],
+    history: [u32; WIDTH],
+}
+
+impl OrderingHints {
+    fn baseline() -> Self {
+        Self {
+            preferred: None,
+            profile: SearchProfile::Baseline,
+            killers: [WIDTH; 2],
+            history: [0; WIDTH],
+        }
+    }
+
+    fn rank(&self, moves: TacticalMoves, column: usize, depth: u8) -> u64 {
+        let preferred = u64::from(self.preferred == Some(column)) << 63;
+        if depth < 2 {
+            return preferred;
+        }
+        let killer = if column == self.killers[0] {
+            2u64
+        } else if column == self.killers[1] {
+            1
+        } else {
+            0
+        };
+        // History saturates at 1,000,000 (< 2^20); killer rank uses two
+        // bits. Threat rank then PV/cache priority dominate both.
+        preferred
+            | (u64::from(moves.threat_rank(column, self.profile)) << 22)
+            | (killer << 20)
+            | u64::from(self.history[column])
+    }
+}
+
+/// One stable insertion pass over at most seven legal tactical candidates.
+/// Each priority key is evaluated once. Equal keys keep center-first order.
+/// Forced single moves never compute a threat rank or sort.
+fn rank_candidates(
+    moves: TacticalMoves,
+    depth: u8,
+    hints: OrderingHints,
+) -> ([usize; WIDTH], usize) {
+    let mut columns = [0; WIDTH];
+    if moves.candidates.count_ones() == 1 {
+        columns[0] = first_column(moves.candidates);
+        return (columns, 1);
+    }
+
+    let mut keys = [0u64; WIDTH];
+    let mut len = 0usize;
+    for column in ORDER {
+        if moves.candidates & column_mask(column) == 0 {
+            continue;
+        }
+        let key = hints.rank(moves, column, depth);
+        let mut index = len;
+        while index != 0 && keys[index - 1] < key {
+            keys[index] = keys[index - 1];
+            columns[index] = columns[index - 1];
+            index -= 1;
+        }
+        keys[index] = key;
+        columns[index] = column;
+        len += 1;
+    }
+    (columns, len)
+}
+
+/// Generate children lazily, preserving the original ordering and safe
+/// mirror pruning. No heap allocation or sorting of non-candidates.
 fn ordered_children(
     board: &Board,
     depth: u8,
     moves: TacticalMoves,
-    mut order: [usize; WIDTH],
-    preferred: Option<usize>,
-    profile: SearchProfile,
+    hints: OrderingHints,
 ) -> impl Iterator<Item = (usize, Board)> + '_ {
-    if depth >= 2 {
-        let ranks: [u32; WIDTH] = std::array::from_fn(|column| moves.threat_rank(column, profile));
-        order.sort_by_key(|&column| Reverse((Some(column) == preferred, ranks[column])));
-    }
-
-    let symmetric = profile == SearchProfile::Advanced && board.is_symmetric();
+    let (columns, len) = rank_candidates(moves, depth, hints);
+    let symmetric = hints.profile == SearchProfile::Advanced && board.is_symmetric();
     let mut seen = 0u8;
-    order.into_iter().filter_map(move |column| {
-        if moves.candidates & column_mask(column) == 0 {
-            return None;
-        }
-
+    columns.into_iter().take(len).filter_map(move |column| {
         if symmetric {
             if seen & (1 << (WIDTH - 1 - column)) != 0 {
                 return None;
@@ -1394,6 +1472,63 @@ mod tests {
                     }
                     board.play(next).unwrap();
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn single_pass_order_matches_previous_stable_sorts() {
+        let mut seed = 0x2420_26ad_u64;
+        for _ in 0..40 {
+            let mut board = Board::new();
+            for ply in 0..16usize {
+                if board.outcome() != Outcome::Ongoing {
+                    break;
+                }
+                for profile in [SearchProfile::Baseline, SearchProfile::Advanced] {
+                    for (history_heuristic, killer_moves) in [(false, false), (true, false), (false, true), (true, true)] {
+                        let mut context = SearchContext::new(
+                            0,
+                            None,
+                            SearchOptions {
+                                history_heuristic,
+                                killer_moves,
+                                ..SearchOptions::default()
+                            },
+                        );
+                        context.profile = profile;
+                        for column in 0..WIDTH {
+                            context.history[ply % 2][column] = ((column + ply) % 4) as u32 * 100;
+                        }
+                        context.killers[ply] = [ply % WIDTH, (ply + 2) % WIDTH];
+                        for depth in [1, 2, 5] {
+                            let moves = TacticalMoves::new(&board, depth);
+                            for preferred in [None, Some(ply % WIDTH), Some((ply + 3) % WIDTH)] {
+                                let mut old_order = context.ordered_columns(preferred, depth, ply);
+                                if depth >= 2 {
+                                    old_order.sort_by_key(|&column| {
+                                        Reverse((Some(column) == preferred, moves.threat_rank(column, profile)))
+                                    });
+                                }
+                                let expected: Vec<_> = old_order
+                                    .into_iter()
+                                    .filter(|&column| moves.candidates & column_mask(column) != 0)
+                                    .collect();
+                                let (actual, count) = rank_candidates(
+                                    moves,
+                                    depth,
+                                    context.ordering_hints(preferred, depth, ply),
+                                );
+                                assert_eq!(actual[..count], expected);
+                            }
+                        }
+                    }
+                }
+                let legal = board.legal_moves();
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                board.play(legal[(seed % legal.len() as u64) as usize]).unwrap();
             }
         }
     }
