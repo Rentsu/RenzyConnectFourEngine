@@ -61,7 +61,10 @@ fn main() {
                     for _ in 0..repetitions {
                         let report = engine.search(board, limits).unwrap();
                         assert!(board.can_play(report.result.column));
-                        assert_eq!(report.stop_reason, renzy_connect_four::StopReason::Completed);
+                        assert_eq!(
+                            report.stop_reason,
+                            renzy_connect_four::StopReason::Completed
+                        );
                         let result = (report.result.score, report.completed_depth, report.solved);
                         if policy == CachePolicy::DirectMapped {
                             reference.push(result);

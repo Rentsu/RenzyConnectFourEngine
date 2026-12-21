@@ -137,9 +137,8 @@ impl Table {
         }
 
         let index = self.index(key);
-        let matches = |entry: Entry| {
-            entry.bound != Bound::Empty && entry.key == key && entry.depth == depth
-        };
+        let matches =
+            |entry: Entry| entry.bound != Bound::Empty && entry.key == key && entry.depth == depth;
         let index = if matches(self.entries[index]) {
             index
         } else if self.ways == 2 && matches(self.entries[index + 1]) {
