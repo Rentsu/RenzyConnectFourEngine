@@ -1497,8 +1497,8 @@ mod tests {
                             },
                         );
                         context.profile = profile;
-                        for column in 0..WIDTH {
-                            context.history[ply % 2][column] = ((column + ply) % 4) as u32 * 100;
+                        for (column, entry) in context.history[ply % 2].iter_mut().enumerate() {
+                            *entry = ((column + ply) % 4) as u32 * 100;
                         }
                         context.killers[ply] = [ply % WIDTH, (ply + 2) % WIDTH];
                         for depth in [1, 2, 5] {
