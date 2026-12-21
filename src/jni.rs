@@ -424,10 +424,8 @@ mod tests {
     #[test]
     fn analysis_snapshot_is_bounded_to_its_session_and_released() {
         let null = std::ptr::null_mut();
-        let handle =
-            Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeCreate(null, null, 0);
-        let other =
-            Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeCreate(null, null, 0);
+        let handle = Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeCreate(null, null, 0);
+        let other = Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeCreate(null, null, 0);
         let header = Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeAnalyze(
             null, null, handle, 0, 0, 0, 2, 10_000, -1, 0, 3,
         );
