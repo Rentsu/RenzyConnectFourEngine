@@ -1,6 +1,6 @@
 use renzy_connect_four::{
-    best_move, solve_endgame, Board, Difficulty, Engine, EngineLimits, OpeningBook, Outcome,
-    Player, HEIGHT, WIDTH,
+    best_move, solve_endgame, Board, Difficulty, Engine, EngineLimits, OpeningBook, Outcome, Player,
+    PlayerReview, HEIGHT, WIDTH,
 };
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -14,7 +14,8 @@ enum Mode {
 const USAGE: &str = concat!(
     "Usage: renzy-connect-four [depth: 1-10 | easy | normal | hard | expert | master] [--book PATH]\n",
     "       renzy-connect-four solve <moves 1-7> [node-budget]\n",
-    "       renzy-connect-four analyze <moves 1-7 or -> [depth] [lines] [node-budget]"
+    "       renzy-connect-four analyze <moves 1-7 or -> [depth] [lines] [node-budget]\n",
+    "       renzy-connect-four review <moves 1-7 or -> [depth] [total-node-budget]"
 );
 
 fn main() -> ExitCode {
@@ -25,6 +26,9 @@ fn main() -> ExitCode {
     }
     if first.as_deref() == Some("analyze") {
         return analyze_command(args);
+    }
+    if first.as_deref() == Some("review") {
+        return review_command(args);
     }
 
     let mode = match first {
@@ -196,6 +200,85 @@ fn analyze_command(args: impl Iterator<Item = String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn print_review_summary(label: &str, summary: &PlayerReview) {
+    let accuracy = summary
+        .accuracy
+        .map_or_else(|| "n/a".to_string(), |value| format!("{value}%"));
+    println!(
+        "{label}: accuracy {accuracy} | rated {}/{} | Best/Excellent/Good/Inaccuracy/Mistake/Blunder {:?}",
+        summary.rated_moves, summary.total_moves, summary.quality_counts
+    );
+}
+
+fn review_command(args: impl Iterator<Item = String>) -> ExitCode {
+    let args: Vec<_> = args.collect();
+    if args.is_empty() || args.len() > 3 {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    }
+    let parse = |index: usize, default: u64| match args.get(index) {
+        Some(value) => value.parse::<u64>().ok(),
+        None => Some(default),
+    };
+    let (Some(depth @ 1..=10), Some(budget)) = (parse(1, 8), parse(2, 2_000_000)) else {
+        eprintln!("{USAGE}");
+        return ExitCode::FAILURE;
+    };
+    let mut history = Vec::new();
+    if args[0] != "-" {
+        for digit in args[0].bytes() {
+            if !(b'1'..=b'7').contains(&digit) {
+                eprintln!("Invalid move sequence.");
+                return ExitCode::FAILURE;
+            }
+            history.push(usize::from(digit - b'1'));
+        }
+    }
+    let limits = EngineLimits {
+        max_depth: depth as u8,
+        node_budget: budget,
+        endgame_empty_cells: 0,
+        ..EngineLimits::default()
+    };
+    let report = match Engine::default().review_game(&history, limits) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for row in &report.moves {
+        if let Some(move_review) = row.assessment {
+            println!(
+                "{}. {:?} column {} | best {} | {:?} | loss {} | depth {} | {} nodes",
+                row.ply,
+                row.player,
+                row.column + 1,
+                move_review.best_column + 1,
+                move_review.quality,
+                move_review.score_loss,
+                move_review.completed_depth,
+                row.total_nodes
+            );
+        } else {
+            println!(
+                "{}. {:?} column {} | unrated | {:?}",
+                row.ply,
+                row.player,
+                row.column + 1,
+                row.stop_reason
+            );
+        }
+    }
+    print_review_summary("Red", &report.red);
+    print_review_summary("Yellow", &report.yellow);
+    println!(
+        "{:?} | {} total nodes | {:?}",
+        report.outcome, report.total_nodes, report.stop_reason
+    );
+    ExitCode::SUCCESS
+}
+
 fn load_book(path: &str, depth: u8) -> Result<OpeningBook, Box<dyn std::error::Error>> {
     let book = OpeningBook::from_bytes(&std::fs::read(path)?)?;
     book.validate_coverage()?;
@@ -217,7 +300,7 @@ fn play(mode: Mode, book: Option<&OpeningBook>) -> io::Result<()> {
         Mode::Preset(level) => level.limits().cache_entries,
     });
 
-    println!("Renzy Connect Four — Build 020");
+    println!("Renzy Connect Four — Build 021");
     match mode {
         Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
         Mode::Preset(level) => {

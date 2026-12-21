@@ -171,3 +171,48 @@ UNKNOWN and hasMoveQuality() returns false. Older libraries without MultiPV
 continue to support regular search. The JNI ABI version and old methods
 remain unchanged. These review labels are not calibrated Elo or perfect-play
 judgments, and do not change the normal opponent AI.
+
+
+## Full game review (Build 021)
+
+Use a legal game history from the empty board. Completed matches and unfinished
+games are both valid inputs. Run the review on a background worker:
+
+```java
+if (RenzyConnectFourEngine.hasGameReview()) {
+    RenzyConnectFourEngine.GameReview review =
+            engine.reviewGame(history, 8, 2_000_000, 1500, 0);
+    if (review != null) {
+        int redAccuracy = review.red.accuracy;
+        int yellowAccuracy = review.yellow.accuracy;
+        for (RenzyConnectFourEngine.ReviewedMove move : review.getMoves()) {
+            if (move.isRated()) {
+                // Display move.quality, move.bestColumn, move.scoreLoss, etc.
+            } else {
+                // Display the played move as unrated.
+            }
+        }
+    }
+}
+```
+
+Arguments are history, per-move depth, total node budget, total cooperative
+time limit in milliseconds and exact endgame threshold. The overload without
+the threshold uses 14. The total budgets are divided among the remaining moves,
+with unused shares redistributed. A null result denotes an impossible history.
+The full result has the final board outcome, shared total node count and
+aggregate stop reason. Each move has its one-based ply, zero-based columns,
+player, score loss, proof outcomes, completed depth and stop reason. For
+unrated rows bestColumn is -1, completedDepth is zero, quality is UNKNOWN
+and scores are unknown (represented by zero).
+
+Each player summary has totalMoves, ratedMoves, unratedMoves, accuracy
+(0–100, or -1 when no moves were rated) and a defensive copy of the six
+quality counts. Accuracy is the rounded weighted mean described in the root
+README. Treat it as a heuristic index and always display rated coverage.
+
+Java results are copied from a bounded native snapshot and remain valid after
+the engine closes. Older compatible native libraries support their existing
+APIs; hasGameReview() is false and reviewGame() throws
+UnsupportedOperationException. Renzy Arcade itself still requires importing
+the new wrapper and ARM64 binary and adding its game-review screen.

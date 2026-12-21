@@ -35,10 +35,11 @@ jobs:
       - name: Java JNI smoke test
         run: |
           mkdir -p /tmp/renzy-jni
-          javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni android/java/com/renzy/connectfour/RenzyConnectFourEngine.java tests/JniSmoke.java tests/JniBookSmoke.java tests/JniMultiPvSmoke.java
+          javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni android/java/com/renzy/connectfour/RenzyConnectFourEngine.java tests/JniSmoke.java tests/JniBookSmoke.java tests/JniMultiPvSmoke.java tests/JniGameReviewSmoke.java
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniSmoke
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniBookSmoke fallback
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniMultiPvSmoke
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniGameReviewSmoke
       - name: Verify Build 019 MultiPV compatibility
         shell: bash
         run: |
@@ -46,6 +47,7 @@ jobs:
           git archive be35895e6755d436f2cd169e8e94e3c8354eea63 | tar -x -C "$baseline"
           cargo +stable build --release --lib --manifest-path "$baseline/Cargo.toml"
           java -Xcheck:jni -Djava.library.path="$baseline/target/release" -cp /tmp/renzy-jni JniMultiPvSmoke quality-legacy
+          java -Xcheck:jni -Djava.library.path="$baseline/target/release" -cp /tmp/renzy-jni JniGameReviewSmoke legacy
           mkdir -p /tmp/renzy-jni019
           javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni019 "$baseline/android/java/com/renzy/connectfour/RenzyConnectFourEngine.java" "$baseline/tests/JniMultiPvSmoke.java"
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni019 JniMultiPvSmoke

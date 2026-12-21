@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 020
+## Build 021
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -20,6 +20,7 @@ An independent four-in-a-row engine written in Rust.
 - Iterative deepening with a shared node budget and legal fallback
 - MultiPV analysis with ranked root scores and verified principal variations
 - Same-depth move-quality review with mate-aware classification
+- Full game review with shared limits and per-player accuracy/coverage
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
 - Principal variation search (PVS) for adaptive search
@@ -234,6 +235,59 @@ calibrated Elo estimates, win probabilities, or perfect-play judgments.
 A depth-zero result or non-returned move has no assessment. The existing
 `analyze` CLI prints the label and raw loss for each line.
 
+## Full game review
+
+```sh
+cargo run --release -- review 1212121 8 2000000
+```
+
+Review a one-based move history (or `-` for an empty history), maximum
+per-move depth (1–10) and total node budget. CLI defaults are depth 8
+and two million nodes; it disables automatic endgame extension.
+
+```rust
+use renzy_connect_four::{Engine, EngineLimits};
+
+let history = [0, 1, 0, 1, 0, 1, 0];
+let report = Engine::default()
+    .review_game(&history, EngineLimits {
+        node_budget: 2_000_000,
+        ..EngineLimits::default()
+    })
+    .unwrap();
+println!("Red: {:?}, Yellow: {:?}", report.red.accuracy, report.yellow.accuracy);
+```
+
+Both complete and unfinished histories are accepted. Invalid columns, full
+columns and moves after a terminal position are rejected before any analysis;
+the Rust error identifies the first invalid ply. The report retains every
+move in order, with side to move, played column, stop reason, nodes and an
+optional same-depth assessment. The final board's outcome is also included.
+
+Node and cooperative time limits are shared across the entire review, split
+among remaining moves; unspent budget is redistributed to subsequent positions.
+Each position uses the same reusable cache. If a position cannot complete
+depth one, its row is unrated rather than inventing a score. Per-move search
+depths may differ, and an aggregate stop reason indicates any interrupted
+per-move search, even if later moves finish. No opening-book scores are used.
+
+Per-player accuracy is a rounded mean of label weights over **rated moves only**:
+
+| Label | Weight |
+| --- | ---: |
+| Best | 100 |
+| Excellent | 95 |
+| Good | 85 |
+| Inaccuracy | 65 |
+| Mistake | 35 |
+| Blunder | 0 |
+
+The report includes total/rated/unrated moves and all six label counts.
+No rated moves means unknown accuracy, not zero percent. Compare accuracy
+only with the review depth and coverage in mind; it is a heuristic quality
+index, not a win probability, calibrated Elo, or perfect-play score.
+The Java JNI wrapper exposes the same native game review and summaries.
+
 ## Native integration
 
 `cargo build --release --lib` builds the Rust library and a native shared
@@ -253,7 +307,7 @@ cargo test
 cargo build --release
 ```
 
-Build 020 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 021 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

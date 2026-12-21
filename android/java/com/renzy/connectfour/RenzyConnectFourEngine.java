@@ -142,6 +142,119 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
         }
     }
 
+    public enum GamePlayer {
+        RED, YELLOW
+    }
+
+    public enum GameOutcome {
+        ONGOING, DRAW, RED_WIN, YELLOW_WIN
+    }
+
+    /** One played move; unknown ratings have no best column or scored depth. */
+    public static final class ReviewedMove {
+        public final int ply;
+        public final GamePlayer player;
+        public final int column;
+        public final int bestColumn;
+        public final int completedDepth;
+        public final StopReason stopReason;
+        public final MoveQuality quality;
+        public final int bestScore;
+        public final int playedScore;
+        public final int scoreLoss;
+        public final Outcome bestOutcome;
+        public final int bestMateDistance;
+        public final Outcome playedOutcome;
+        public final int playedMateDistance;
+        public final long totalNodes;
+
+        private ReviewedMove(int ply, long packed, long nodes, int bestScore, int playedScore) {
+            this.ply = ply;
+            player = GamePlayer.values()[(int) ((packed >>> 3) & 1L)];
+            column = (int) (packed & 7L);
+            completedDepth = (int) ((packed >>> 4) & 63L);
+            stopReason = StopReason.values()[(int) ((packed >>> 10) & 3L)];
+            quality = MoveQuality.values()[(int) ((packed >>> 12) & 7L)];
+            bestColumn = quality == MoveQuality.UNKNOWN ? -1 : (int) ((packed >>> 15) & 7L);
+            this.bestScore = bestScore;
+            this.playedScore = playedScore;
+            scoreLoss = bestScore - playedScore;
+            playedOutcome = Outcome.values()[(int) ((packed >>> 18) & 3L)];
+            playedMateDistance = (int) ((packed >>> 20) & 63L);
+            bestOutcome = Outcome.values()[(int) ((packed >>> 26) & 3L)];
+            bestMateDistance = (int) ((packed >>> 28) & 63L);
+            totalNodes = nodes;
+        }
+
+        public boolean isRated() {
+            return quality != MoveQuality.UNKNOWN;
+        }
+    }
+
+    /** Weighted accuracy of rated moves; -1 means no move was rated. */
+    public static final class PlayerReview {
+        public final int totalMoves;
+        public final int ratedMoves;
+        public final int unratedMoves;
+        public final int accuracy;
+        private final int[] qualityCounts;
+
+        private PlayerReview(long packed) {
+            totalMoves = (int) (packed & 63L);
+            ratedMoves = (int) ((packed >>> 6) & 63L);
+            unratedMoves = totalMoves - ratedMoves;
+            int value = (int) ((packed >>> 48) & 127L);
+            accuracy = value == 127 ? -1 : value;
+            qualityCounts = new int[6];
+            for (int i = 0; i < qualityCounts.length; i++) {
+                qualityCounts[i] = (int) ((packed >>> (12 + 6 * i)) & 63L);
+            }
+        }
+
+        public int getCount(MoveQuality quality) {
+            return quality == MoveQuality.UNKNOWN ? unratedMoves
+                    : qualityCounts[quality.ordinal() - 1];
+        }
+
+        /** Best, Excellent, Good, Inaccuracy, Mistake, Blunder. */
+        public int[] getQualityCounts() {
+            return qualityCounts.clone();
+        }
+    }
+
+    /** Immutable review of the supplied legal history, even if unfinished. */
+    public static final class GameReview {
+        public final GameOutcome outcome;
+        public final StopReason stopReason;
+        public final long totalNodes;
+        public final PlayerReview red;
+        public final PlayerReview yellow;
+        private final ReviewedMove[] moves;
+
+        private GameReview(long packed, long nodes, PlayerReview red,
+                PlayerReview yellow, ReviewedMove[] moves) {
+            outcome = GameOutcome.values()[(int) ((packed >>> 6) & 3L)];
+            stopReason = StopReason.values()[(int) ((packed >>> 8) & 3L)];
+            totalNodes = nodes;
+            this.red = red;
+            this.yellow = yellow;
+            this.moves = moves;
+        }
+
+        public int getMoveCount() {
+            return moves.length;
+        }
+
+        /** Zero-based row index; the returned ply is one-based. */
+        public ReviewedMove getMove(int index) {
+            return moves[index];
+        }
+
+        public ReviewedMove[] getMoves() {
+            return moves.clone();
+        }
+    }
+
     /**
      * Search zero-based move history. Returns null for terminal or impossible
      * histories. Depth zero is never requested; completed depth may be zero.
@@ -270,6 +383,66 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
         return value;
     }
 
+    /** True if the installed native library supports full history review. */
+    public static boolean hasGameReview() {
+        try {
+            return nativeHasGameReview() != 0;
+        } catch (UnsatisfiedLinkError olderLibrary) {
+            return false;
+        }
+    }
+
+    /**
+     * Review all moves from an empty board. A completed match is valid.
+     * Returns null for an impossible history. The node/time limits are shared
+     * across the entire review, not applied separately to every position.
+     * Call on a worker thread. Unrated rows retain the played column and ply.
+     */
+    public synchronized GameReview reviewGame(int[] history, int maxDepth,
+            long nodeBudget, long timeMillis, int endgameEmptyCells) {
+        requireOpen();
+        PackedHistory packedHistory = packHistory(history, maxDepth, nodeBudget,
+                timeMillis, endgameEmptyCells);
+        if (!hasGameReview()) {
+            throw new UnsupportedOperationException("Game review requires Build 021 or later");
+        }
+        long header = nativeReviewGame(handle, packedHistory.low, packedHistory.high,
+                history.length, maxDepth, nodeBudget, timeMillis, endgameEmptyCells);
+        if (header == -1L) {
+            return null;
+        }
+        try {
+            int count = (int) (header & 63L);
+            ReviewedMove[] moves = new ReviewedMove[count];
+            for (int i = 0; i < count; i++) {
+                long packed = readGameReview(3, i);
+                boolean rated = ((packed >>> 12) & 7L) != 0;
+                int bestScore = rated ? (int) readGameReview(5, i) : 0;
+                int playedScore = rated ? (int) readGameReview(6, i) : 0;
+                moves[i] = new ReviewedMove(i + 1, packed, readGameReview(4, i),
+                        bestScore, playedScore);
+            }
+            return new GameReview(header, readGameReview(0, 0),
+                    new PlayerReview(readGameReview(1, 0)),
+                    new PlayerReview(readGameReview(2, 0)), moves);
+        } finally {
+            nativeReleaseGameReview(handle);
+        }
+    }
+
+    public synchronized GameReview reviewGame(int[] history, int maxDepth,
+            long nodeBudget, long timeMillis) {
+        return reviewGame(history, maxDepth, nodeBudget, timeMillis, DEFAULT_ENDGAME_CELLS);
+    }
+
+    private long readGameReview(int field, int index) {
+        long value = nativeReadGameReview(handle, field, index);
+        if (value == -1L) {
+            throw new IllegalStateException("Native game review snapshot is unavailable");
+        }
+        return value;
+    }
+
     private static final class PackedHistory {
         final long low;
         final long high;
@@ -328,6 +501,12 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
 
     private static native int nativeApiVersion();
     private static native int nativeHasOpeningBook();
+    private static native int nativeHasGameReview();
+    private static native long nativeReviewGame(long handle, long low, long high,
+            int count, int maxDepth, long nodeBudget, long timeMillis,
+            int endgameEmptyCells);
+    private static native long nativeReadGameReview(long handle, int field, int index);
+    private static native void nativeReleaseGameReview(long handle);
     private static native int nativeHasMultiPv();
     private static native long nativeAnalyze(long handle, long low, long high,
             int count, int maxDepth, long nodeBudget, long timeMillis,
