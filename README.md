@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 017
+## Build 018
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -18,6 +18,7 @@ An independent four-in-a-row engine written in Rust.
 - Canonical mirror keys with orientation-aware cached moves
 - Exact, lower and upper score bounds with cache collision verification
 - Iterative deepening with a shared node budget and legal fallback
+- MultiPV analysis with ranked root scores and verified principal variations
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
 - Principal variation search (PVS) for adaptive search
@@ -152,6 +153,45 @@ using the same node budget and time limit. A failed proof retains the last
 completed depth. Time limits are cooperative and may have small scheduling
 overhead. Existing standalone search APIs retain their behavior. The named CLI presets reuse a session; Expert and Master also enable automatic endgame proofs.
 
+## MultiPV analysis
+
+```sh
+cargo run --release -- analyze 4315 8 3 1000000
+# Analyze an empty board:
+cargo run --release -- analyze - 6 7 1000000
+```
+
+Arguments are the one-based move sequence (or `-`), maximum depth (1–10),
+number of lines (1–7), and shared node budget. Defaults are depth 8, three
+lines and one million nodes; CLI analysis disables automatic exact extension.
+
+```rust
+use renzy_connect_four::{Board, Engine, EngineLimits};
+
+let report = Engine::default()
+    .analyze(&Board::new(), EngineLimits::default(), 3)
+    .unwrap();
+for line in report.lines {
+    println!("Column {}: {} {:?}", line.column, line.score, line.pv);
+}
+```
+
+All legal root moves are scored with independent full windows, including
+forced losses and non-blocking moves. The requested number of lines is
+clamped to 1–7, or fewer if fewer columns are legal. The best scores come
+first; ties at the root use center-first ordering. Each PV includes the root
+move and a legal optimal continuation at the completed depth (or game over).
+Rust columns are zero-based; CLI columns are one-based. Scores and optional
+proven outcomes are relative to the original side to move.
+
+Ranking and PV reconstruction share the node/time budget across iterations.
+On interruption, the last complete set of lines is returned, never a mix of
+depths. Depth zero has no scored lines and supplies a legal fallback column.
+Automatic exact endgame extension is supported through `EngineLimits`; an
+interrupted extension preserves the regular analysis. MultiPV is more costly
+than single-move search and does not change normal gameplay or its defaults.
+This build exposes analysis through Rust and the CLI; C/JNI APIs are unchanged.
+
 ## Native integration
 
 `cargo build --release --lib` builds the Rust library and a native shared
@@ -171,7 +211,7 @@ cargo test
 cargo build --release
 ```
 
-Build 017 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 018 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

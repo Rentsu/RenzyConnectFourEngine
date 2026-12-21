@@ -130,6 +130,30 @@ pub struct EngineReport {
     pub stop_reason: StopReason,
 }
 
+/// A ranked root move and an optimal continuation at the completed depth.
+/// Scores are from the original side-to-move's perspective.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnalysisLine {
+    pub column: usize,
+    pub score: i32,
+    pub solved: Option<SolvedOutcome>,
+    /// Zero-based columns, including the root move. Ends early at game over.
+    pub pv: Vec<usize>,
+}
+
+/// All lines come from one fully completed iteration, sorted by descending
+/// score, with center-first ties. An empty list means no depth was completed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnalysisReport {
+    pub lines: Vec<AnalysisLine>,
+    pub fallback_column: usize,
+    pub completed_depth: u8,
+    pub total_nodes: u64,
+    pub cache_hits: u64,
+    pub cache_cutoffs: u64,
+    pub stop_reason: StopReason,
+}
+
 /// Leaf evaluation used by a reusable search session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evaluation {
@@ -189,15 +213,7 @@ impl Engine {
         }
 
         let context = &mut self.context;
-        context.nodes = 0;
-        context.limit = Some(limits.node_budget);
-        context.timer = limits.time_limit.map(|limit| (Instant::now(), limit));
-        context.time_exhausted = false;
-        context.exact_mode = false;
-        context.history = [[0; WIDTH]; 2];
-        context.killers = [[WIDTH; 2]; MAX_PLIES + 1];
-        context.pvs_researches = 0;
-        context.table.begin_search();
+        context.begin_session(limits);
 
         let remaining = MAX_PLIES as u8 - board.move_count();
         let adaptive = adaptive_with_context(board, limits.max_depth.min(remaining), context)?;
@@ -236,6 +252,143 @@ impl Engine {
             stop_reason,
         })
     }
+    /// Analyze up to `max_lines` legal root moves (clamped to 1..=7).
+    /// Unlike normal search, continue analyzing alternatives after finding a
+    /// forced win. Root scores and PV reconstruction share one node/time budget.
+    /// Terminal boards return None. A depth-zero report has no scored lines.
+    pub fn analyze(
+        &mut self,
+        board: &Board,
+        limits: EngineLimits,
+        max_lines: usize,
+    ) -> Option<AnalysisReport> {
+        if board.outcome() != Outcome::Ongoing {
+            return None;
+        }
+
+        let context = &mut self.context;
+        context.begin_session(limits);
+        let remaining = MAX_PLIES as u8 - board.move_count();
+        let moves = TacticalMoves::new(board, 2);
+        let (fallback_column, _) = ordered_children(board, 2, moves, ORDER, None).next()?;
+        let target = limits.max_depth.clamp(1, 10).min(remaining);
+        let max_lines = max_lines.clamp(1, WIDTH);
+        let mut lines = Vec::new();
+        let mut completed_depth = 0;
+        let mut interrupted = false;
+
+        for depth in 1..=target {
+            match analyze_depth(board, depth, remaining, max_lines, context) {
+                Some(next) => {
+                    lines = next;
+                    completed_depth = depth;
+                }
+                None => {
+                    interrupted = true;
+                    break;
+                }
+            }
+        }
+
+        // A full-horizon analysis proves each returned move, not just the best.
+        if !interrupted && target < remaining && remaining <= limits.endgame_empty_cells {
+            context.exact_mode = true;
+            match analyze_depth(board, remaining, remaining, max_lines, context) {
+                Some(next) => {
+                    lines = next;
+                    completed_depth = remaining;
+                }
+                None => interrupted = true,
+            }
+        }
+
+        Some(AnalysisReport {
+            fallback_column: lines.first().map_or(fallback_column, |line| line.column),
+            lines,
+            completed_depth,
+            total_nodes: context.nodes,
+            cache_hits: context.table.hits,
+            cache_cutoffs: context.table.cutoffs,
+            stop_reason: if context.time_exhausted {
+                StopReason::TimeLimit
+            } else if interrupted {
+                StopReason::NodeBudget
+            } else {
+                StopReason::Completed
+            },
+        })
+    }
+}
+
+fn analyze_depth(
+    board: &Board,
+    depth: u8,
+    remaining: u8,
+    max_lines: usize,
+    context: &mut SearchContext,
+) -> Option<Vec<AnalysisLine>> {
+    // Never prune a legal root alternative: even a losing move needs its
+    // own full-window score, not a fail-low bound from another root move.
+    let mut scores = Vec::with_capacity(WIDTH);
+    for column in ORDER {
+        if board.can_play(column) {
+            let mut child = *board;
+            child.play(column).expect("legal root column");
+            let score = -context.negamax(&child, depth - 1, 1, -INF, INF)?;
+            scores.push((column, score, child));
+        }
+    }
+    scores.sort_by_key(|&(_, score, _)| Reverse(score));
+    scores.truncate(max_lines);
+
+    let mut lines = Vec::with_capacity(scores.len());
+    for (column, score, child) in scores {
+        let mut pv = vec![column];
+        extend_pv(child, depth - 1, -score, context, &mut pv)?;
+        lines.push(AnalysisLine {
+            column,
+            score,
+            solved: proven_outcome(score, depth, remaining),
+            pv,
+        });
+    }
+    Some(lines)
+}
+
+/// Build a legal, score-consistent PV even when the table is disabled or
+/// when an exact entry has no stored move. A cache hint changes only order;
+/// every selected continuation is confirmed with a full-window search.
+fn extend_pv(
+    mut board: Board,
+    mut depth: u8,
+    mut score: i32,
+    context: &mut SearchContext,
+    pv: &mut Vec<usize>,
+) -> Option<()> {
+    while depth > 0 && board.outcome() == Outcome::Ongoing {
+        let (key, reflected) = board.canonical_position_key();
+        let hint = context
+            .table
+            .move_hint(key, depth)
+            .map(|column| orient_column(column, reflected));
+        let ply = pv.len();
+        let order = context.ordered_columns(hint, depth, ply);
+        let moves = TacticalMoves::new(&board, depth);
+        let mut selected = None;
+        for (column, child) in ordered_children(&board, depth, moves, order, hint) {
+            let candidate = -context.negamax(&child, depth - 1, ply as i32 + 1, -INF, INF)?;
+            if candidate == score {
+                selected = Some((column, child));
+                break;
+            }
+        }
+        let (column, child) = selected.expect("a minimax score has an optimal continuation");
+        pv.push(column);
+        board = child;
+        score = -score;
+        depth -= 1;
+    }
+    Some(())
 }
 
 fn proven_outcome(score: i32, depth: u8, remaining: u8) -> Option<SolvedOutcome> {
@@ -482,6 +635,18 @@ impl SearchContext {
             time_exhausted: false,
             pvs_researches: 0,
         }
+    }
+
+    fn begin_session(&mut self, limits: EngineLimits) {
+        self.nodes = 0;
+        self.limit = Some(limits.node_budget);
+        self.timer = limits.time_limit.map(|limit| (Instant::now(), limit));
+        self.time_exhausted = false;
+        self.exact_mode = false;
+        self.history = [[0; WIDTH]; 2];
+        self.killers = [[WIDTH; 2]; MAX_PLIES + 1];
+        self.pvs_researches = 0;
+        self.table.begin_search();
     }
 
     fn ordered_columns(&self, preferred: Option<usize>, depth: u8, ply: usize) -> [usize; WIDTH] {
@@ -1002,6 +1167,78 @@ const fn windows() -> [u64; 69] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unpruned_score(board: &Board, depth: u8, ply: i32, evaluation: Evaluation) -> i32 {
+        match board.outcome() {
+            Outcome::Win(_) => ply - WIN,
+            Outcome::Draw => 0,
+            Outcome::Ongoing if depth == 0 => evaluate(board, evaluation),
+            Outcome::Ongoing => board
+                .legal_moves()
+                .into_iter()
+                .map(|column| {
+                    let mut child = *board;
+                    child.play(column).unwrap();
+                    -unpruned_score(&child, depth - 1, ply + 1, evaluation)
+                })
+                .max()
+                .unwrap(),
+        }
+    }
+
+    #[test]
+    fn multipv_matches_unpruned_scores_and_optimal_continuations() {
+        let limits = EngineLimits {
+            max_depth: 4,
+            node_budget: 1_000_000,
+            endgame_empty_cells: 0,
+            ..EngineLimits::default()
+        };
+        for evaluation in [Evaluation::Classic, Evaluation::ThreatAware] {
+            for policy in [CachePolicy::DirectMapped, CachePolicy::TwoWay] {
+                let mut engine = Engine::with_cache_policy(32, evaluation, policy);
+                let mut board = Board::new();
+                for next in [3, 2, 3, 4, 1, 5, 2, 2] {
+                    let report = engine.analyze(&board, limits, WIDTH).unwrap();
+                    assert_eq!(report.completed_depth, 4);
+                    let mut expected = Vec::new();
+                    for column in ORDER {
+                        if board.can_play(column) {
+                            let mut child = board;
+                            child.play(column).unwrap();
+                            expected.push((column, -unpruned_score(&child, 3, 1, evaluation)));
+                        }
+                    }
+                    expected.sort_by_key(|&(_, score)| Reverse(score));
+                    assert_eq!(
+                        report
+                            .lines
+                            .iter()
+                            .map(|line| (line.column, line.score))
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                    for line in report.lines {
+                        let mut child = board;
+                        child.play(line.column).unwrap();
+                        assert_eq!(line.pv[0], line.column);
+                        for (index, &column) in line.pv.iter().enumerate().skip(1) {
+                            let ply = index as i32;
+                            let depth = 4 - index as u8;
+                            let expected = unpruned_score(&child, depth, ply, evaluation);
+                            child.play(column).unwrap();
+                            assert_eq!(
+                                -unpruned_score(&child, depth - 1, ply + 1, evaluation),
+                                expected
+                            );
+                        }
+                        assert!(line.pv.len() == 4 || child.outcome() != Outcome::Ongoing);
+                    }
+                    board.play(next).unwrap();
+                }
+            }
+        }
+    }
 
     #[test]
     fn parallel_window_counts_match_scalar_reference() {
