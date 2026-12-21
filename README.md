@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 028
+## Build 029
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -39,6 +39,7 @@ An independent four-in-a-row engine written in Rust.
 - Shared node/time limits and automatic endgame proofs
 - Scalar C ABI and dependency-free Java JNI bridge
 - ARM64-only Android build artifact with 16 KiB ELF alignment checks
+- Android artifact checksums, pinned source metadata and JNI lifecycle checks
 - Five named difficulty levels
 - Seeded paired self-play and independent endgame quality benchmark
 - Optional threat-aware leaf evaluation with matched-budget A/B testing
@@ -104,6 +105,14 @@ narrow search gets at most one full-window retry, charged to the shared
 budget; only completed iterations are returned. Ranked analysis and default
 constructors are unchanged. The fixed-depth A/B benchmark is available via
 `cargo run --release --example aspiration_benchmark`.
+
+## Android integration
+
+Use the [ARM64 integration guide](android/README.md) and the verified package
+from Android ARM64 CI. Build 029 preserves JNI API version 1 and all existing
+search defaults; the new lifecycle smoke test repeatedly opens, searches,
+clears and closes native sessions. Actual Android APK installation and device
+runtime remain separate verification steps.
 
 ## Run
 
@@ -458,7 +467,7 @@ cargo test
 cargo build --release
 ```
 
-Build 028 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 029 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

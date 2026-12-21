@@ -53,6 +53,8 @@ jobs:
           cp -r android/java android-dist/
           cp android/README.md android/consumer-rules.pro android-dist/
           cp symbols.txt android-dist/
+          printf 'engine_build=029\nsource_commit=%s\njni_api=1\nabi=arm64-v8a\nmin_api=23\n' "$GITHUB_SHA" > android-dist/BUILD_INFO.txt
+          (cd android-dist && sha256sum BUILD_INFO.txt README.md consumer-rules.pro symbols.txt java/com/renzy/connectfour/RenzyConnectFourEngine.java jniLibs/arm64-v8a/librenzy_connect_four.so > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: renzy-connect-four-android-arm64-v8a
