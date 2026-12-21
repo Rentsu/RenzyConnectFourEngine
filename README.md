@@ -2,7 +2,12 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 029
+Build 030 is an engine-only release candidate for Renzy Arcade, not an APK.
+The Android ARM64 workflow packages the matching JNI wrapper, C header,
+exact source archive, build metadata and SHA-256 checksums. See the
+[release candidate checklist](docs/RELEASE_CANDIDATE.md).
+
+## Build 030 — Release Candidate 1
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -40,6 +45,7 @@ An independent four-in-a-row engine written in Rust.
 - Scalar C ABI and dependency-free Java JNI bridge
 - ARM64-only Android build artifact with 16 KiB ELF alignment checks
 - Android artifact checksums, pinned source metadata and JNI lifecycle checks
+- Exact-commit source archive and engine-only RC package
 - Five named difficulty levels
 - Seeded paired self-play and independent endgame quality benchmark
 - Optional threat-aware leaf evaluation with matched-budget A/B testing
@@ -467,7 +473,7 @@ cargo test
 cargo build --release
 ```
 
-Build 029 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 030 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

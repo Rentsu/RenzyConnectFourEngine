@@ -5,14 +5,16 @@ ARMv7, x86 or x86_64 Android binary. Download the artifact named
 `renzy-connect-four-android-arm64-v8a` from a successful Android ARM64
 workflow run.
 
-## Verify the package (Build 029)
+## Verify the package (Build 030 RC 1)
 
-The ARM64 artifact includes `BUILD_INFO.txt` (source commit, JNI ABI and
-minimum Android API) and `SHA256SUMS.txt`. From the extracted directory run
+The ARM64 artifact includes `BUILD_INFO.txt` (source commit, JNI ABI,
+minimum Android API, toolchain and opening-book hash), `SHA256SUMS.txt`, the
+C ABI header and the exact-commit source archive. No APK is included. From the extracted directory run
 `sha256sum -c SHA256SUMS.txt` to check the files before importing them. This
 checks integrity, not a cryptographic release signature. Import the wrapper
 and shared library from the same build. Renzy Arcade's source integration
 is verified separately by its Connect Four integration workflow.
+See the included `RELEASE_CANDIDATE.md` for physical-device acceptance checks.
 
 ## Installation
 

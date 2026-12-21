@@ -53,8 +53,45 @@ jobs:
           cp -r android/java android-dist/
           cp android/README.md android/consumer-rules.pro android-dist/
           cp symbols.txt android-dist/
-          printf 'engine_build=029\nsource_commit=%s\njni_api=1\nabi=arm64-v8a\nmin_api=23\n' "$GITHUB_SHA" > android-dist/BUILD_INFO.txt
-          (cd android-dist && sha256sum BUILD_INFO.txt README.md consumer-rules.pro symbols.txt java/com/renzy/connectfour/RenzyConnectFourEngine.java jniLibs/arm64-v8a/librenzy_connect_four.so > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
+          mkdir -p android-dist/include
+          cp include/renzy_connect_four.h android-dist/include/
+          cp docs/RELEASE_CANDIDATE.md android-dist/
+      - name: Package and verify exact source and build metadata
+        shell: bash
+        run: |
+          commit="$(git rev-parse HEAD)"
+          archive="$RUNNER_TEMP/renzy-connect-four-source.tar"
+          git archive --format=tar --prefix=renzy-connect-four-build030/ "$commit" > "$archive"
+          test "$(git get-tar-commit-id < "$archive")" = "$commit"
+          gzip -n -c "$archive" > android-dist/renzy-connect-four-build030-source.tar.gz
+          book_sha="$(sha256sum target/opening-book.bin | cut -d ' ' -f 1)"
+          {
+            printf 'engine_build=030\nrelease_status=rc.1\nsource_commit=%s\n' "$commit"
+            printf 'jni_api=1\nabi=arm64-v8a\nmin_api=23\n'
+            printf 'ndk=%s\nndk_archive_sha1=%s\n' "$NDK_RELEASE" "$NDK_SHA1"
+            printf 'rustc=%s\n' "$(rustc +stable --version)"
+            printf 'opening_book_depth=8\nopening_book_plies=5\nopening_book_sha256=%s\n' "$book_sha"
+          } > android-dist/BUILD_INFO.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          from tarfile import open as open_tar
+
+          dist = Path("android-dist")
+          with open_tar(dist / "renzy-connect-four-build030-source.tar.gz") as archive:
+              for source, packaged in [
+                  ("android/java/com/renzy/connectfour/RenzyConnectFourEngine.java",
+                   "java/com/renzy/connectfour/RenzyConnectFourEngine.java"),
+                  ("include/renzy_connect_four.h", "include/renzy_connect_four.h"),
+                  ("android/consumer-rules.pro", "consumer-rules.pro"),
+              ]:
+                  entry = archive.extractfile("renzy-connect-four-build030/" + source)
+                  assert entry is not None and entry.read() == (dist / packaged).read_bytes()
+          assert list(dist.rglob("*.so")) == [
+              dist / "jniLibs/arm64-v8a/librenzy_connect_four.so"
+          ]
+          assert not list(dist.rglob("*.apk"))
+          PY
+          (cd android-dist && find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt && sha256sum --check SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
           name: renzy-connect-four-android-arm64-v8a
