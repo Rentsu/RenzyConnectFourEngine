@@ -1,8 +1,8 @@
 //! Whole-history review using one shared budget and one reusable cache.
 
 use crate::{
-    Board, Engine, EngineLimits, MoveAssessment, MoveError, MoveQuality, Outcome, Player, StopReason,
-    WIDTH,
+    Board, Engine, EngineLimits, MoveAssessment, MoveError, MoveQuality, Outcome, Player,
+    StopReason, WIDTH,
 };
 use std::fmt;
 use std::time::Instant;
@@ -126,9 +126,9 @@ impl Engine {
             let remaining_nodes = limits.node_budget - review.total_nodes;
             let per_move = EngineLimits {
                 node_budget: remaining_nodes / u64::from(remaining_moves),
-                time_limit: limits.time_limit.map(|limit| {
-                    limit.saturating_sub(start.elapsed()) / remaining_moves
-                }),
+                time_limit: limits
+                    .time_limit
+                    .map(|limit| limit.saturating_sub(start.elapsed()) / remaining_moves),
                 ..limits
             };
             // Validation guarantees an ongoing board and a legal played move.

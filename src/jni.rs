@@ -3,7 +3,8 @@
 use crate::native::decode_history;
 use crate::{
     AnalysisLine, AnalysisReport, BookMove, Engine, EngineLimits, EngineReport, GameReview,
-    MoveQuality, OpeningBook, Outcome, Player, PlayerReview, ReviewedMove, SolvedOutcome, StopReason,
+    MoveQuality, OpeningBook, Outcome, Player, PlayerReview, ReviewedMove, SolvedOutcome,
+    StopReason,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -404,7 +405,6 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeR
     }
 }
 
-
 // Whole-game review uses another bounded scalar snapshot. Counters are
 // signed-JNI-safe because every search shares the original node budget.
 fn pack_game_header(review: &GameReview) -> i64 {
@@ -531,8 +531,12 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeR
             match field {
                 3 => pack_reviewed_move(row),
                 4 => row.total_nodes as i64,
-                5 => row.assessment.map_or(-1, |a| i64::from(a.best_score as u32)),
-                _ => row.assessment.map_or(-1, |a| i64::from(a.played_score as u32)),
+                5 => row
+                    .assessment
+                    .map_or(-1, |a| i64::from(a.best_score as u32)),
+                _ => row
+                    .assessment
+                    .map_or(-1, |a| i64::from(a.played_score as u32)),
             }
         }
         _ => -1,
