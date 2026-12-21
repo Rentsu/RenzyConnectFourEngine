@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 024
+## Build 025
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -17,6 +17,8 @@ An independent four-in-a-row engine written in Rust.
 - Selectable two-way associative cache with generation-aware replacement
 - Canonical mirror keys with orientation-aware cached moves
 - Exact, lower and upper score bounds with cache collision verification
+- Reused bucket addresses across probe, move hint and recursive store
+- Optional same-depth bound merging with unchanged 16-byte cache entries
 - Iterative deepening with a shared node budget and legal fallback
 - MultiPV analysis with ranked root scores and verified principal variations
 - Same-depth move-quality review with mate-aware classification
@@ -42,6 +44,32 @@ An independent four-in-a-row engine written in Rust.
 - Optional embedded opening book for Java JNI
 - Human vs. engine terminal game
 - No third-party Rust dependencies
+
+## Build 025 cache experiments
+
+The search computes the table bucket address once per node and reuses it
+for score probes, ordering hints and stores, including after recursive calls.
+Every access still checks position keys and depths. Existing constructors
+retain the original replacement policy.
+
+```rust
+use renzy_connect_four::{BoundPolicy, CachePolicy, Engine, Evaluation, SearchProfile};
+
+let engine = Engine::with_bound_policy(
+    65_536,
+    Evaluation::Classic,
+    CachePolicy::DirectMapped,
+    SearchProfile::Advanced,
+    BoundPolicy::Merge,
+);
+```
+
+The experimental merge policy preserves tighter same-direction bounds and
+promotes equal opposing bounds to an exact score, retaining the lower-bound
+move hint. Unequal opposing bounds still use replacement; no extra per-entry
+storage is needed. Cache capacity and native ABI are unchanged. Compare
+identical-depth scores and timings with `cargo run --release --example bound_benchmark`.
+CI also compares bucket reuse against pinned Build 024 with identical node counts.
 
 ## Run
 
@@ -396,7 +424,7 @@ cargo test
 cargo build --release
 ```
 
-Build 024 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 025 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

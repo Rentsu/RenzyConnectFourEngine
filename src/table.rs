@@ -43,6 +43,22 @@ pub enum CachePolicy {
     TwoWay,
 }
 
+/// Controls whether compatible bounds for the same position and depth are fused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundPolicy {
+    /// Keep the existing cache replacement behavior.
+    Original,
+    /// Retain tighter bounds and promote equal opposite bounds to exact scores.
+    Merge,
+}
+
+/// A bucket address for a particular key, valid across recursive searches.
+#[derive(Clone, Copy)]
+pub(crate) struct Slot {
+    key: u64,
+    index: usize,
+}
+
 #[derive(Clone, Copy)]
 struct Entry {
     key: u64,
@@ -69,6 +85,7 @@ pub(crate) struct Table {
     ways: usize,
     bucket_mask: usize,
     generation: u8,
+    bound_policy: BoundPolicy,
     pub hits: u64,
     pub cutoffs: u64,
 }
@@ -96,9 +113,14 @@ impl Table {
             ways,
             bucket_mask: (size / ways).saturating_sub(1),
             generation: 0,
+            bound_policy: BoundPolicy::Original,
             hits: 0,
             cutoffs: 0,
         }
+    }
+
+    pub fn set_bound_policy(&mut self, policy: BoundPolicy) {
+        self.bound_policy = policy;
     }
 
     pub fn reset_stats(&mut self) {
@@ -131,12 +153,33 @@ impl Table {
         ((hash as usize) & self.bucket_mask) * self.ways
     }
 
+    /// Compute the bucket once; recursive calls may replace entries but never
+    /// resize the table, so the address remains valid when storing the result.
+    pub fn slot(&self, key: u64) -> Slot {
+        Slot {
+            key,
+            index: self.index(key),
+        }
+    }
+
+    #[cfg(test)]
     pub fn probe(&mut self, key: u64, depth: u8, alpha: i32, beta: i32, ply: i32) -> Option<i32> {
+        self.probe_at(self.slot(key), depth, alpha, beta, ply)
+    }
+
+    pub fn probe_at(
+        &mut self,
+        slot: Slot,
+        depth: u8,
+        alpha: i32,
+        beta: i32,
+        ply: i32,
+    ) -> Option<i32> {
         if self.entries.is_empty() {
             return None;
         }
 
-        let index = self.index(key);
+        let Slot { key, index } = slot;
         let matches =
             |entry: Entry| entry.bound != Bound::Empty && entry.key == key && entry.depth == depth;
         let index = if matches(self.entries[index]) {
@@ -171,11 +214,15 @@ impl Table {
     /// Reuse hints from the same depth parity to reduce horizon oscillation.
     /// A shallower entry can suggest a move, but cannot supply a score.
     pub fn move_hint(&self, key: u64, depth: u8) -> Option<usize> {
+        self.move_hint_at(self.slot(key), depth)
+    }
+
+    pub fn move_hint_at(&self, slot: Slot, depth: u8) -> Option<usize> {
         if self.entries.is_empty() {
             return None;
         }
 
-        let index = self.index(key);
+        let Slot { key, index } = slot;
         let usable = |entry: &Entry| {
             entry.bound != Bound::Empty
                 && entry.key == key
@@ -199,9 +246,21 @@ impl Table {
             .map(|entry| usize::from(entry.best_column))
     }
 
+    #[cfg(test)]
     pub fn store(
         &mut self,
         key: u64,
+        depth: u8,
+        score: i32,
+        bound: Bound,
+        best_column: Option<usize>,
+    ) {
+        self.store_at(self.slot(key), depth, score, bound, best_column);
+    }
+
+    pub fn store_at(
+        &mut self,
+        slot: Slot,
         depth: u8,
         score: i32,
         bound: Bound,
@@ -211,7 +270,7 @@ impl Table {
             return;
         }
 
-        let index = self.index(key);
+        let Slot { key, index } = slot;
         let incoming = Entry {
             key,
             score,
@@ -229,7 +288,15 @@ impl Table {
             if old.key == key && old.depth == depth && old.bound == Bound::Exact {
                 return;
             }
-            self.entries[index] = incoming;
+            self.entries[index] = if self.bound_policy == BoundPolicy::Merge
+                && old.bound != Bound::Empty
+                && old.key == key
+                && old.depth == depth
+            {
+                merge_bounds(old, incoming)
+            } else {
+                incoming
+            };
             return;
         }
 
@@ -238,6 +305,10 @@ impl Table {
             .iter_mut()
             .find(|entry| entry.bound != Bound::Empty && entry.key == key && entry.depth == depth)
         {
+            if self.bound_policy == BoundPolicy::Merge {
+                *old = merge_bounds(*old, incoming);
+                return;
+            }
             // Exact entries and tighter same-direction bounds are preferable.
             // Scores are already normalized to the position, not the root.
             let keep = old.bound == Bound::Exact
@@ -267,6 +338,44 @@ impl Table {
             *victim = incoming;
         }
     }
+}
+
+/// Called only for equal keys and depths. Compare position-normalized scores.
+fn merge_bounds(old: Entry, incoming: Entry) -> Entry {
+    if old.bound == Bound::Exact
+        || (old.bound == Bound::Lower
+            && incoming.bound == Bound::Lower
+            && old.score >= incoming.score)
+        || (old.bound == Bound::Upper
+            && incoming.bound == Bound::Upper
+            && old.score <= incoming.score)
+    {
+        return Entry {
+            generation: incoming.generation,
+            ..old
+        };
+    }
+
+    if old.score == incoming.score
+        && matches!(
+            (old.bound, incoming.bound),
+            (Bound::Lower, Bound::Upper) | (Bound::Upper, Bound::Lower)
+        )
+    {
+        // Only the lower-bound move witnesses the achieved score.
+        let lower = if old.bound == Bound::Lower {
+            old
+        } else {
+            incoming
+        };
+        return Entry {
+            bound: Bound::Exact,
+            generation: incoming.generation,
+            ..lower
+        };
+    }
+
+    incoming
 }
 
 fn priority(entry: Entry, generation: u8) -> i32 {
@@ -346,6 +455,61 @@ mod tests {
             table.begin_search();
         }
         assert_eq!(table.probe(12, 1, -100, 100, 0), None);
+    }
+
+    #[test]
+    fn slot_survives_recursive_collision_without_reusing_stale_entry() {
+        let mut table = Table::new(1);
+        let slot = table.slot(10);
+        table.store_at(slot, 4, 20, Bound::Lower, Some(3));
+        table.store(11, 4, 25, Bound::Exact, Some(2));
+        assert_eq!(table.probe_at(slot, 4, -100, 100, 0), None);
+        assert_eq!(table.move_hint_at(slot, 4), None);
+        table.store_at(slot, 4, 30, Bound::Exact, Some(4));
+        assert_eq!(table.probe(10, 4, -100, 100, 0), Some(30));
+    }
+
+    #[test]
+    fn merged_bounds_promote_equal_opposites_and_keep_lower_move() {
+        for policy in [CachePolicy::DirectMapped, CachePolicy::TwoWay] {
+            for reverse in [false, true] {
+                let mut table = Table::with_policy(2, policy);
+                table.set_bound_policy(BoundPolicy::Merge);
+                let lower = encode_score(WIN - 7, 4);
+                let upper = encode_score(WIN - 5, 2);
+                assert_eq!(lower, upper);
+                let bounds = [(lower, Bound::Lower, 3), (upper, Bound::Upper, 5)];
+                for (score, bound, column) in if reverse {
+                    [bounds[1], bounds[0]]
+                } else {
+                    bounds
+                } {
+                    table.store(10, 6, score, bound, Some(column));
+                }
+                assert_eq!(table.probe(10, 6, -WIN, WIN, 1), Some(WIN - 4));
+                assert_eq!(table.move_hint(10, 6), Some(3));
+                assert_eq!(table.probe(10, 4, -WIN, WIN, 1), None);
+                assert_eq!(table.probe(11, 6, -WIN, WIN, 1), None);
+            }
+        }
+    }
+
+    #[test]
+    fn merged_bounds_keep_tighter_scores_without_inventing_exact_results() {
+        for policy in [CachePolicy::DirectMapped, CachePolicy::TwoWay] {
+            let mut table = Table::with_policy(2, policy);
+            table.set_bound_policy(BoundPolicy::Merge);
+            table.store(10, 4, 20, Bound::Lower, Some(3));
+            table.store(10, 4, 10, Bound::Lower, Some(2));
+            assert_eq!(table.probe(10, 4, -100, 20, 0), Some(20));
+            table.store(10, 4, 30, Bound::Upper, Some(4));
+            assert_eq!(table.probe(10, 4, -100, 100, 0), None);
+            table.store(10, 4, 40, Bound::Upper, Some(5));
+            assert_eq!(table.probe(10, 4, 30, 100, 0), Some(30));
+            table.store(10, 4, 40, Bound::Lower, Some(3));
+            assert_eq!(table.probe(10, 4, -100, 100, 0), None);
+            assert_eq!(std::mem::size_of::<Entry>(), 16);
+        }
     }
 
     #[test]

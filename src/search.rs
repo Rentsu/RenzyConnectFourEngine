@@ -1,6 +1,6 @@
 //! Depth-limited negamax search with alpha-beta pruning.
 
-use crate::table::{Bound, CachePolicy, Table};
+use crate::table::{Bound, BoundPolicy, CachePolicy, Table};
 use crate::{Board, Outcome, HEIGHT, WIDTH};
 use std::cmp::Reverse;
 use std::time::{Duration, Instant};
@@ -246,6 +246,23 @@ impl Engine {
         policy: CachePolicy,
         profile: SearchProfile,
     ) -> Self {
+        Self::with_bound_policy(
+            cache_entries,
+            evaluation,
+            policy,
+            profile,
+            BoundPolicy::Original,
+        )
+    }
+
+    /// Select optional bound fusion for this session without increasing cache size.
+    pub fn with_bound_policy(
+        cache_entries: usize,
+        evaluation: Evaluation,
+        policy: CachePolicy,
+        profile: SearchProfile,
+        bound_policy: BoundPolicy,
+    ) -> Self {
         let options = if profile == SearchProfile::Advanced {
             SearchOptions {
                 history_heuristic: true,
@@ -258,6 +275,7 @@ impl Engine {
         let mut context = SearchContext::with_policy(cache_entries, None, options, policy);
         context.evaluation = evaluation;
         context.profile = profile;
+        context.table.set_bound_policy(bound_policy);
         Self { context }
     }
 
@@ -922,21 +940,22 @@ impl SearchContext {
 
         let (key, reflected) = board.canonical_position_key();
 
-        if let Some(score) = self.table.probe(key, depth, alpha, beta, ply) {
+        let slot = self.table.slot(key);
+        if let Some(score) = self.table.probe_at(slot, depth, alpha, beta, ply) {
             return Some(score);
         }
 
         if depth == 0 {
             let score = evaluate(board, self.evaluation);
-            self.table.store(key, depth, score, Bound::Exact, None);
+            self.table.store_at(slot, depth, score, Bound::Exact, None);
             return Some(score);
         }
 
         let moves = TacticalMoves::new(board, depth);
         if let Some((column, score)) = moves.forced_score(depth, ply) {
             let canonical_column = orient_column(column, reflected);
-            self.table.store(
-                key,
+            self.table.store_at(
+                slot,
                 depth,
                 crate::table::encode_score(score, ply),
                 Bound::Exact,
@@ -950,7 +969,7 @@ impl SearchContext {
         let mut best_column = None;
         let preferred = if self.limit.is_some() {
             self.table
-                .move_hint(key, depth)
+                .move_hint_at(slot, depth)
                 .map(|column| orient_column(column, reflected))
         } else {
             None
@@ -992,8 +1011,8 @@ impl SearchContext {
         };
 
         let canonical_column = best_column.map(|column| orient_column(column, reflected));
-        self.table.store(
-            key,
+        self.table.store_at(
+            slot,
             depth,
             crate::table::encode_score(best, ply),
             bound,

@@ -21,4 +21,4 @@ pub use search::{
     EngineReport, Evaluation, RootScore, ScoreReport, SearchLimits, SearchOptions, SearchProfile,
     SearchReport, SearchResult, SolvedOutcome, StopReason,
 };
-pub use table::CachePolicy;
+pub use table::{BoundPolicy, CachePolicy};

@@ -346,3 +346,57 @@ jobs:
           name: renzy-connect-four-lightweight-report
           path: target/lightweight-report/
           if-no-files-found: error
+
+      - name: Compare bucket reuse with pinned Build 024
+        shell: bash
+        run: |
+          baseline=$(mktemp -d)
+          git archive 7d872979af08bc479f6076c166208b8fad45862e | tar -x -C "$baseline"
+          cargo +stable build --quiet --release --example ordering_benchmark --manifest-path "$baseline/Cargo.toml"
+          cargo +stable build --quiet --release --example ordering_benchmark
+          mkdir -p target/probe-report
+          for run in 1 2 3; do
+            if [ "$run" = 2 ]; then
+              target/release/examples/ordering_benchmark > "target/probe-report/new-$run.csv"
+              "$baseline/target/release/examples/ordering_benchmark" > "target/probe-report/old-$run.csv"
+            else
+              "$baseline/target/release/examples/ordering_benchmark" > "target/probe-report/old-$run.csv"
+              target/release/examples/ordering_benchmark > "target/probe-report/new-$run.csv"
+            fi
+          done
+          python3 - <<'PY' | tee target/probe-report/summary.txt
+          import csv, statistics
+          def read(side, sample):
+              with open(f"target/probe-report/{side}-{sample}.csv") as f:
+                  return {(r["capacity"], r["mode"], r["profile"]): r for r in csv.DictReader(f)}
+          old, new = ([read(side, i) for i in range(1, 4)] for side in ("old", "new"))
+          keys = old[0].keys()
+          assert len(keys) == 8
+          for sample in old + new:
+              assert sample.keys() == keys
+              for key in keys:
+                  for field in ("positions", "nodes"):
+                      assert sample[key][field] == old[0][key][field], f"{key}: {field} changed"
+          for key in keys:
+              a = statistics.median(int(sample[key]["micros"]) for sample in old)
+              b = statistics.median(int(sample[key]["micros"]) for sample in new)
+              print(f"{' '.join(key)}: {a} -> {b} us ({a/b:.2f}x)")
+          for profile in ("baseline", "advanced"):
+              a = statistics.median(sum(int(s[k]["micros"]) for k in keys if k[2] == profile) for s in old)
+              b = statistics.median(sum(int(s[k]["micros"]) for k in keys if k[2] == profile) for s in new)
+              print(f"TOTAL {profile}: {a} -> {b} us ({a/b:.2f}x), identical nodes")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-probe-report
+          path: target/probe-report/
+          if-no-files-found: error
+      - name: Compare optional bound merging
+        run: |
+          mkdir -p target/bound-report
+          cargo +stable run --quiet --release --example bound_benchmark | tee target/bound-report/bounds.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-bound-report
+          path: target/bound-report/
+          if-no-files-found: error

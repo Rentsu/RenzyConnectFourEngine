@@ -1,4 +1,7 @@
-use renzy_connect_four::{search_with_cache, Board, CachePolicy, Engine, EngineLimits, Evaluation};
+use renzy_connect_four::{
+    search_with_cache, Board, BoundPolicy, CachePolicy, Engine, EngineLimits, Evaluation,
+    SearchProfile,
+};
 
 fn session(capacity: usize, policy: CachePolicy) -> Engine {
     Engine::with_cache_policy(capacity, Evaluation::Classic, policy)
@@ -64,4 +67,36 @@ fn both_policies_preserve_exact_endgame_outcome() {
     assert!(direct.solved.is_some());
     assert_eq!(direct.solved, two_way.solved);
     assert_eq!(direct.result.score, two_way.result.score);
+}
+
+#[test]
+fn merged_bounds_match_uncached_scores_across_root_changes() {
+    let limits = EngineLimits {
+        max_depth: 6,
+        node_budget: 1_000_000,
+        time_limit: None,
+        endgame_empty_cells: 0,
+    };
+    for policy in [CachePolicy::DirectMapped, CachePolicy::TwoWay] {
+        for capacity in [0, 1, 16, 1024] {
+            let mut engine = Engine::with_bound_policy(
+                capacity,
+                Evaluation::Classic,
+                policy,
+                SearchProfile::Advanced,
+                BoundPolicy::Merge,
+            );
+            let mut board = Board::new();
+            for column in [3, 2, 3, 4, 1, 5, 2, 2] {
+                let report = engine.search(&board, limits).unwrap();
+                assert_eq!(report.stop_reason, renzy_connect_four::StopReason::Completed);
+                let reference = search_with_cache(&board, report.completed_depth, 0).unwrap();
+                assert_eq!(report.result.score, reference.result.score);
+                assert!(board.can_play(report.result.column));
+                let repeat = engine.search(&board, limits).unwrap();
+                assert_eq!(repeat.result.score, report.result.score);
+                board.play(column).unwrap();
+            }
+        }
+    }
 }
