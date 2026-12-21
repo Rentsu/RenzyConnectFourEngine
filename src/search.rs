@@ -295,9 +295,8 @@ impl Engine {
         limits: EngineLimits,
         max_lines: usize,
     ) -> Option<AnalysisReport> {
-        let report = self.analyze_ranked(board, limits, max_lines, analyze_depth, |line| {
-            line.column
-        })?;
+        let report =
+            self.analyze_ranked(board, limits, max_lines, analyze_depth, |line| line.column)?;
         Some(AnalysisReport {
             lines: report.lines,
             fallback_column: report.fallback_column,
@@ -318,9 +317,8 @@ impl Engine {
         limits: EngineLimits,
         max_lines: usize,
     ) -> Option<ScoreReport> {
-        let report = self.analyze_ranked(board, limits, max_lines, score_depth, |line| {
-            line.column
-        })?;
+        let report =
+            self.analyze_ranked(board, limits, max_lines, score_depth, |line| line.column)?;
         Some(ScoreReport {
             lines: report.lines,
             fallback_column: report.fallback_column,
