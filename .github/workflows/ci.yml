@@ -128,3 +128,25 @@ jobs:
           name: renzy-connect-four-strength-report
           path: target/strength/*.csv
           if-no-files-found: error
+      - name: Evaluation A/B tournament
+        run: |
+          cargo +stable run --quiet --release --example strength_benchmark -- target/evaluation 48 evaluation
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+          root = Path("target/evaluation")
+          def rows(name):
+              with (root / name).open() as f:
+                  return list(csv.DictReader(f))
+          games, matches = rows("games.csv"), rows("matches.csv")
+          endgames, summary = rows("endgames.csv"), rows("endgame_summary.csv")
+          assert len(games) == 288 and len(matches) == 3
+          assert len(endgames) == 144 and len(summary) == 6
+          for match in matches:
+              assert sum(int(match[k]) for k in ("wins", "draws", "losses")) == 96
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-evaluation-report
+          path: target/evaluation/*.csv
+          if-no-files-found: error

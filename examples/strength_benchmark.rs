@@ -1,7 +1,7 @@
 //! Deterministic, paired self-play and independent small-endgame oracle.
 //! Wall-clock limits are intentionally disabled for reproducibility.
 
-use renzy_connect_four::{Board, Difficulty, Engine, EngineLimits, Outcome, Player};
+use renzy_connect_four::{Board, Difficulty, Engine, EngineLimits, Evaluation, Outcome, Player};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -15,15 +15,17 @@ struct Profile {
     name: &'static str,
     cache: usize,
     limits: EngineLimits,
+    evaluation: Evaluation,
 }
 
-fn profiles() -> Vec<Profile> {
+fn profiles(compare: bool) -> Vec<Profile> {
     let mut result: Vec<_> = Difficulty::ALL
         .into_iter()
         .map(|level| Profile {
             name: level.name(),
             cache: level.limits().cache_entries,
             limits: level.engine_limits(),
+            evaluation: Evaluation::Classic,
         })
         .collect();
     // These mirror the app's Build 012 depth/node/endgame settings.
@@ -36,6 +38,7 @@ fn profiles() -> Vec<Profile> {
         result.push(Profile {
             name,
             cache: 65_536,
+            evaluation: Evaluation::Classic,
             limits: EngineLimits {
                 max_depth,
                 node_budget,
@@ -44,7 +47,27 @@ fn profiles() -> Vec<Profile> {
             },
         });
     }
-    result
+    if compare {
+        let mut paired = Vec::new();
+        for (profile, (classic, threat)) in result[5..].iter().zip([
+            ("ClassicEasy", "ThreatEasy"),
+            ("ClassicNormal", "ThreatNormal"),
+            ("ClassicHard", "ThreatHard"),
+        ]) {
+            paired.push(Profile {
+                name: classic,
+                ..*profile
+            });
+            paired.push(Profile {
+                name: threat,
+                evaluation: Evaluation::ThreatAware,
+                ..*profile
+            });
+        }
+        paired
+    } else {
+        result
+    }
 }
 
 fn random_index(seed: &mut u64, count: usize) -> usize {
@@ -78,8 +101,7 @@ fn sample(seed: &mut u64, plies: u8) -> Option<(Board, String)> {
     Some((board, history))
 }
 
-fn openings(count: usize) -> Vec<(Board, String)> {
-    let mut seed = SEED;
+fn openings(count: usize, mut seed: u64) -> Vec<(Board, String)> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for attempt in 0..count * 100 {
@@ -224,8 +246,8 @@ fn play(
     red_work: &mut Work,
     yellow_work: &mut Work,
 ) -> Outcome {
-    let mut red_engine = Engine::new(red.cache);
-    let mut yellow_engine = Engine::new(yellow.cache);
+    let mut red_engine = Engine::with_evaluation(red.cache, red.evaluation);
+    let mut yellow_engine = Engine::with_evaluation(yellow.cache, yellow.evaluation);
     while board.outcome() == Outcome::Ongoing {
         let (engine, profile, work) = if board.turn() == Player::Red {
             (&mut red_engine, red, &mut *red_work)
@@ -248,11 +270,17 @@ fn main() -> io::Result<()> {
         .unwrap_or_else(|| "12".into())
         .parse()
         .expect("opening count must be a positive integer");
+    let compare = match args.next().as_deref() {
+        None => false,
+        Some("evaluation") => true,
+        Some(_) => panic!("optional mode must be evaluation"),
+    };
     assert!((1..=100).contains(&count) && args.next().is_none());
     fs::create_dir_all(&output)?;
 
-    let profiles = profiles();
-    let openings = openings(count);
+    let profiles = profiles(compare);
+    let seed = if compare { SEED ^ 0x14ab_98cd } else { SEED };
+    let openings = openings(count, seed);
     let mut games = BufWriter::new(File::create(output.join("games.csv"))?);
     let mut matches = BufWriter::new(File::create(output.join("matches.csv"))?);
     writeln!(games, "lower,higher,opening,higher_side,result")?;
@@ -261,7 +289,12 @@ fn main() -> io::Result<()> {
         "lower,higher,wins,draws,losses,score_pct,lower_nodes,higher_nodes,lower_turns,higher_turns,lower_depth_sum,higher_depth_sum,lower_interrupted,higher_interrupted"
     )?;
 
-    for (lower, higher) in [(0, 1), (1, 2), (2, 3), (3, 4), (5, 6), (6, 7)] {
+    let pairs: &[(usize, usize)] = if compare {
+        &[(0, 1), (2, 3), (4, 5)]
+    } else {
+        &[(0, 1), (1, 2), (2, 3), (3, 4), (5, 6), (6, 7)]
+    };
+    for &(lower, higher) in pairs {
         let a = profiles[lower];
         let b = profiles[higher];
         let mut a_work = Work::default();
@@ -331,7 +364,7 @@ fn main() -> io::Result<()> {
         let mut work = Work::default();
         for (board, history, moves) in &endgames {
             // Cold cache per position: no information from other oracle cases.
-            let mut engine = Engine::new(profile.cache);
+            let mut engine = Engine::with_evaluation(profile.cache, profile.evaluation);
             let report = engine.search(board, profile.limits).unwrap();
             assert!(report.total_nodes <= profile.limits.node_budget);
             work.record(report);

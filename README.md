@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 013
+## Build 014
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -28,6 +28,7 @@ An independent four-in-a-row engine written in Rust.
 - ARM64-only Android build artifact with 16 KiB ELF alignment checks
 - Five named difficulty levels
 - Seeded paired self-play and independent endgame quality benchmark
+- Optional threat-aware leaf evaluation with matched-budget A/B testing
 - Human vs. engine terminal game
 - No third-party Rust dependencies
 
@@ -166,7 +167,7 @@ cargo test
 cargo build --release
 ```
 
-Build 013 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 014 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
@@ -231,3 +232,29 @@ workflow. The sample is small and internal to this engine: score percentages
 are not Elo ratings, and no strict strength ordering is guaranteed by depth
 or node budget. Do not adjust a preset solely on this sample. No preset
 settings or Android JNI interface were changed in this build.
+
+## Experimental threat-aware evaluation
+
+```rust
+use renzy_connect_four::{Board, Engine, EngineLimits, Evaluation};
+
+let mut engine = Engine::with_evaluation(65_536, Evaluation::ThreatAware);
+let result = engine.search(&Board::new(), EngineLimits::default());
+```
+
+This evaluator weights distinct winning squares once, giving extra weight to
+playable threats and threats that need one more supporting token. It also
+scores central columns and open one-/two-token windows. It is not an exact
+opening book or a proof of a forced win. Each session fixes its evaluator so
+transposition-table scores cannot be mixed across evaluators. The classic
+evaluator remains the default, including the C and JNI entry points.
+
+```sh
+cargo run --release --example strength_benchmark -- target/evaluation 48 evaluation
+```
+
+The A/B mode uses a different opening seed from the difficulty calibration
+suite. It compares identical Arcade depth/node/cache/endgame settings, with
+paired colors and independent sessions. The 288 games and 144 independent
+endgame checks are an internal strength comparison, not Elo or a timing
+benchmark. Time limits are disabled to isolate search quality.

@@ -128,6 +128,15 @@ pub struct EngineReport {
     pub stop_reason: StopReason,
 }
 
+/// Leaf evaluation used by a reusable search session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Evaluation {
+    /// Build 013 scoring, retained for comparisons and compatibility.
+    Classic,
+    /// Scores distinct winning squares by their distance from playability.
+    ThreatAware,
+}
+
 /// Reusable, single-owner search session. Its bounded cache survives calls,
 /// including searches after either player moves. Mate scores are stored
 /// relative to the cached position, not the current search root.
@@ -143,9 +152,15 @@ impl Default for Engine {
 
 impl Engine {
     pub fn new(cache_entries: usize) -> Self {
-        Self {
-            context: SearchContext::new(cache_entries, None, SearchOptions::default()),
-        }
+        Self::with_evaluation(cache_entries, Evaluation::Classic)
+    }
+
+    /// Select a leaf evaluator for the lifetime of this session. Its cache
+    /// never mixes scores from different evaluators.
+    pub fn with_evaluation(cache_entries: usize, evaluation: Evaluation) -> Self {
+        let mut context = SearchContext::new(cache_entries, None, SearchOptions::default());
+        context.evaluation = evaluation;
+        Self { context }
     }
 
     pub fn clear_cache(&mut self) {
@@ -421,6 +436,7 @@ struct SearchContext {
     nodes: u64,
     limit: Option<u64>,
     options: SearchOptions,
+    evaluation: Evaluation,
     history: [[u32; WIDTH]; 2],
     killers: [[usize; 2]; MAX_PLIES + 1],
     exact_mode: bool,
@@ -436,6 +452,7 @@ impl SearchContext {
             nodes: 0,
             limit,
             options,
+            evaluation: Evaluation::Classic,
             history: [[0; WIDTH]; 2],
             killers: [[WIDTH; 2]; MAX_PLIES + 1],
             exact_mode: false,
@@ -568,7 +585,7 @@ impl SearchContext {
         }
 
         if depth == 0 {
-            let score = evaluate(board);
+            let score = evaluate(board, self.evaluation);
             self.table.store(key, depth, score, Bound::Exact, None);
             return Some(score);
         }
@@ -813,10 +830,43 @@ fn winning_squares(bits: u64) -> u64 {
     wins
 }
 
-fn evaluate(board: &Board) -> i32 {
+fn evaluate(board: &Board, evaluation: Evaluation) -> i32 {
     let own = board.bits(board.turn());
     let opponent = board.bits(board.turn().opponent());
-    evaluate_bits(own, opponent)
+    match evaluation {
+        Evaluation::Classic => evaluate_bits(own, opponent),
+        Evaluation::ThreatAware => evaluate_threats(own, opponent),
+    }
+}
+
+/// Score each winning square once, rather than once per overlapping window.
+/// Playable threats are much more urgent than floating threats. This is a
+/// heuristic only, and never returns a forced mate score.
+fn evaluate_threats(own: u64, opponent: u64) -> i32 {
+    let occupied = own | opponent;
+    let legal = playable_squares(occupied);
+    let next_support = (legal << 1) & PLAYABLE;
+    let empty = PLAYABLE & !occupied;
+    let positional = |bits: u64| {
+        5 * (bits & column_mask(3)).count_ones() as i32
+            + 2 * (bits & (column_mask(2) | column_mask(4))).count_ones() as i32
+            + (bits & (column_mask(1) | column_mask(5))).count_ones() as i32
+    };
+    let weights = [0, 1, 9, 0, 0];
+    let mut score = positional(own) - positional(opponent)
+        + threat_score(own, empty, legal, next_support)
+        - threat_score(opponent, empty, legal, next_support);
+    for mask in WINDOWS {
+        let a = (own & mask).count_ones() as usize;
+        let b = (opponent & mask).count_ones() as usize;
+        if b == 0 {
+            score += weights[a];
+        }
+        if a == 0 {
+            score -= weights[b];
+        }
+    }
+    score
 }
 
 fn evaluate_bits(own: u64, opponent: u64) -> i32 {
@@ -839,6 +889,13 @@ fn evaluate_bits(own: u64, opponent: u64) -> i32 {
     }
 
     score
+}
+
+fn threat_score(bits: u64, empty: u64, legal: u64, next_support: u64) -> i32 {
+    let wins = winning_squares(bits) & empty;
+    18 * wins.count_ones() as i32
+        + 24 * (wins & next_support).count_ones() as i32
+        + 90 * (wins & legal).count_ones() as i32
 }
 
 const fn windows() -> [u64; 69] {
@@ -892,6 +949,40 @@ const fn windows() -> [u64; 69] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn threat_evaluation_is_symmetric_and_bounded() {
+        let mut board = Board::new();
+        for column in [3, 2, 3, 4, 1, 5, 2, 2] {
+            board.play(column).unwrap();
+            let own = board.bits(board.turn());
+            let opponent = board.bits(board.turn().opponent());
+            let score = evaluate_threats(own, opponent);
+            assert_eq!(score, -evaluate_threats(opponent, own));
+            assert_eq!(score, evaluate(&board.mirrored(), Evaluation::ThreatAware));
+            assert!(score.abs() < WIN - MAX_PLIES as i32);
+        }
+    }
+
+    #[test]
+    fn playable_threats_outweigh_floating_threats() {
+        let bits = (1 << 1) | (1 << 8) | (1 << 15);
+        let occupied = bits | (bits >> 1);
+        let legal = playable_squares(occupied);
+        let next_support = (legal << 1) & PLAYABLE;
+        assert_eq!(
+            threat_score(bits, PLAYABLE & !occupied, legal, next_support),
+            42
+        );
+
+        let supported = occupied | (1 << 21);
+        let legal = playable_squares(supported);
+        let next_support = (legal << 1) & PLAYABLE;
+        assert_eq!(
+            threat_score(bits, PLAYABLE & !supported, legal, next_support),
+            108
+        );
+    }
 
     #[test]
     fn tactical_fork_shortcut_is_depth_limited() {
