@@ -555,8 +555,7 @@ pub fn solve_endgame(
 
     let depth = MAX_PLIES as u8 - board.move_count();
     let moves = TacticalMoves::new(board, depth);
-    let (fallback, _) =
-        ordered_children(board, depth, moves, OrderingHints::baseline()).next()?;
+    let (fallback, _) = ordered_children(board, depth, moves, OrderingHints::baseline()).next()?;
     let mut context =
         SearchContext::new(cache_entries, Some(node_budget), SearchOptions::default());
     context.exact_mode = true;
@@ -639,8 +638,7 @@ fn adaptive_with_context(
     context: &mut SearchContext,
 ) -> Option<AdaptiveReport> {
     let moves = TacticalMoves::new(board, 2);
-    let (column, _) =
-        ordered_children(board, 2, moves, OrderingHints::baseline()).next()?;
+    let (column, _) = ordered_children(board, 2, moves, OrderingHints::baseline()).next()?;
     let mut result = SearchResult {
         column,
         score: 0,
@@ -1486,7 +1484,9 @@ mod tests {
                     break;
                 }
                 for profile in [SearchProfile::Baseline, SearchProfile::Advanced] {
-                    for (history_heuristic, killer_moves) in [(false, false), (true, false), (false, true), (true, true)] {
+                    for (history_heuristic, killer_moves) in
+                        [(false, false), (true, false), (false, true), (true, true)]
+                    {
                         let mut context = SearchContext::new(
                             0,
                             None,
@@ -1507,7 +1507,10 @@ mod tests {
                                 let mut old_order = context.ordered_columns(preferred, depth, ply);
                                 if depth >= 2 {
                                     old_order.sort_by_key(|&column| {
-                                        Reverse((Some(column) == preferred, moves.threat_rank(column, profile)))
+                                        Reverse((
+                                            Some(column) == preferred,
+                                            moves.threat_rank(column, profile),
+                                        ))
                                     });
                                 }
                                 let expected: Vec<_> = old_order
@@ -1528,7 +1531,9 @@ mod tests {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
                 seed ^= seed << 17;
-                board.play(legal[(seed % legal.len() as u64) as usize]).unwrap();
+                board
+                    .play(legal[(seed % legal.len() as u64) as usize])
+                    .unwrap();
             }
         }
     }
