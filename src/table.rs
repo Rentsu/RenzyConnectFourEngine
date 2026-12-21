@@ -1,4 +1,30 @@
-//! Bounded, direct-mapped transposition table scoped to a single search.
+//! Bounded, direct-mapped transposition table.
+
+use crate::search::WIN;
+use crate::{HEIGHT, WIDTH};
+
+const MATE_THRESHOLD: i32 = WIN - (HEIGHT * WIDTH) as i32;
+
+/// Convert a root-relative mate score to a position-relative score.
+pub(crate) fn encode_score(score: i32, ply: i32) -> i32 {
+    if score >= MATE_THRESHOLD {
+        score + ply
+    } else if score <= -MATE_THRESHOLD {
+        score - ply
+    } else {
+        score
+    }
+}
+
+fn decode_score(score: i32, ply: i32) -> i32 {
+    if score >= MATE_THRESHOLD {
+        score - ply
+    } else if score <= -MATE_THRESHOLD {
+        score + ply
+    } else {
+        score
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Bound {
@@ -48,6 +74,16 @@ impl Table {
         }
     }
 
+    pub fn reset_stats(&mut self) {
+        self.hits = 0;
+        self.cutoffs = 0;
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.fill(Entry::EMPTY);
+        self.reset_stats();
+    }
+
     fn index(&self, key: u64) -> usize {
         let mut hash = key ^ (key >> 33);
         hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
@@ -55,7 +91,7 @@ impl Table {
         (hash as usize) & (self.entries.len() - 1)
     }
 
-    pub fn probe(&mut self, key: u64, depth: u8, alpha: i32, beta: i32) -> Option<i32> {
+    pub fn probe(&mut self, key: u64, depth: u8, alpha: i32, beta: i32, ply: i32) -> Option<i32> {
         if self.entries.is_empty() {
             return None;
         }
@@ -68,16 +104,17 @@ impl Table {
 
         self.hits += 1;
 
+        let score = decode_score(entry.score, ply);
         let usable = match entry.bound {
             Bound::Exact => true,
-            Bound::Lower => entry.score >= beta,
-            Bound::Upper => entry.score <= alpha,
+            Bound::Lower => score >= beta,
+            Bound::Upper => score <= alpha,
             Bound::Empty => false,
         };
 
         if usable {
             self.cutoffs += 1;
-            Some(entry.score)
+            Some(score)
         } else {
             None
         }
@@ -137,12 +174,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mate_scores_are_rebased_and_bounds_use_current_ply() {
+        let mut table = Table::new(1);
+        table.store(10, 6, encode_score(WIN - 7, 4), Bound::Exact, Some(3));
+        assert_eq!(table.probe(10, 6, -WIN, WIN, 2), Some(WIN - 5));
+        table.store(11, 6, encode_score(7 - WIN, 4), Bound::Lower, Some(3));
+        assert_eq!(table.probe(11, 6, -WIN, 5 - WIN, 2), Some(5 - WIN));
+        assert_eq!(table.probe(11, 6, -WIN, 6 - WIN, 2), None);
+    }
+
+    #[test]
     fn shallow_move_hint_does_not_supply_deeper_score() {
         let mut table = Table::new(1);
         table.store(10, 2, 25, Bound::Exact, Some(3));
         assert_eq!(table.move_hint(10, 4), Some(3));
         assert_eq!(table.move_hint(10, 3), None);
-        assert_eq!(table.probe(10, 3, -100, 100), None);
+        assert_eq!(table.probe(10, 3, -100, 100, 0), None);
         assert_eq!(table.move_hint(11, 4), None);
     }
 

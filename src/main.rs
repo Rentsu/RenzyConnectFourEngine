@@ -1,5 +1,5 @@
 use renzy_connect_four::{
-    best_move, search_adaptive, solve_endgame, Board, Difficulty, Outcome, Player, HEIGHT, WIDTH,
+    best_move, solve_endgame, Board, Difficulty, Engine, EngineLimits, Outcome, Player, HEIGHT, WIDTH,
 };
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -103,8 +103,12 @@ fn solve_command(mut args: impl Iterator<Item = String>) -> ExitCode {
 fn play(mode: Mode) -> io::Result<()> {
     let mut board = Board::new();
     let mut input = String::new();
+    let mut engine = Engine::new(match mode {
+        Mode::Fixed(_) => 0,
+        Mode::Preset(level) => level.limits().cache_entries,
+    });
 
-    println!("Renzy Connect Four — Build 009");
+    println!("Renzy Connect Four — Build 010");
     match mode {
         Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
         Mode::Preset(level) => {
@@ -168,8 +172,26 @@ fn play(mode: Mode) -> io::Result<()> {
                 Mode::Fixed(depth) => {
                     best_move(&board, depth).map(|result| (result, depth, result.nodes))
                 }
-                Mode::Preset(level) => search_adaptive(&board, level.limits())
-                    .map(|report| (report.result, report.completed_depth, report.total_nodes)),
+                Mode::Preset(level) => {
+                    let limits = level.limits();
+                    let endgame_empty_cells =
+                        if matches!(level, Difficulty::Expert | Difficulty::Master) {
+                            14
+                        } else {
+                            0
+                        };
+                    engine
+                        .search(
+                            &board,
+                            EngineLimits {
+                                max_depth: limits.max_depth,
+                                node_budget: limits.node_budget,
+                                time_limit: None,
+                                endgame_empty_cells,
+                            },
+                        )
+                        .map(|report| (report.result, report.completed_depth, report.total_nodes))
+                }
             };
 
             if let Some((result, depth, nodes)) = search {

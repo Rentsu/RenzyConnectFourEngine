@@ -2,6 +2,7 @@
 
 mod board;
 mod difficulty;
+pub mod native;
 mod search;
 mod table;
 
@@ -9,6 +10,6 @@ pub use board::{perft, Board, MoveError, Outcome, Player, HEIGHT, WIDTH};
 pub use difficulty::Difficulty;
 pub use search::{
     best_move, search_adaptive, search_adaptive_with_options, search_with_cache, solve_endgame,
-    AdaptiveReport, EndgameReport, SearchLimits, SearchOptions, SearchReport, SearchResult,
-    SolvedOutcome,
+    AdaptiveReport, EndgameReport, Engine, EngineLimits, EngineReport, SearchLimits, SearchOptions,
+    SearchReport, SearchResult, SolvedOutcome, StopReason,
 };

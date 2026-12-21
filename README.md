@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 009
+## Build 010
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -12,7 +12,7 @@ An independent four-in-a-row engine written in Rust.
 - Threat-based move ordering with extra weight for playable threats
 - Exact mate-in-one, unavoidable loss-in-two, and safe double-threat win-in-three shortcuts
 - Lazy child generation
-- Benchmark against the pinned Build 008 commit
+- Benchmark against the pinned Build 009 commit
 - Exact position keys and a bounded transposition table
 - Canonical mirror keys with orientation-aware cached moves
 - Exact, lower and upper score bounds with cache collision verification
@@ -22,6 +22,9 @@ An independent four-in-a-row engine written in Rust.
 - Principal variation search (PVS) for adaptive search
 - Optional history and killer-move ordering heuristics
 - Budgeted exact endgame solver with mate-distance pruning and solved-position caching
+- Reusable engine sessions with persistent in-memory transposition tables
+- Shared node/time limits and automatic endgame proofs
+- Scalar C ABI and native library target for JNI integration
 - Five named difficulty levels
 - Human vs. engine terminal game
 - No third-party Rust dependencies
@@ -114,8 +117,42 @@ remaining ply, even beyond depth 10. It uses mate-distance pruning and cached
 exact scores or bounds from the current full-horizon proof. The result is
 `WinIn(n)`, `LossIn(n)`, or `Draw` from the side-to-move perspective; if the
 budget expires, the outcome is unknown and only a legal fallback is returned.
-The cache is not persistent across calls. Solving early-game positions may
+The standalone solver cache is not persistent across calls; use an `Engine` session to retain it. Solving early-game positions may
 require far more nodes than the default budget.
+
+## Reusable engine session
+
+```rust
+use renzy_connect_four::{Board, Engine, EngineLimits};
+use std::time::Duration;
+
+let mut engine = Engine::default();
+let mut board = Board::new();
+let limits = EngineLimits {
+    time_limit: Some(Duration::from_millis(100)),
+    ..EngineLimits::default()
+};
+if let Some(report) = engine.search(&board, limits) {
+    board.play(report.result.column).unwrap();
+}
+```
+
+Keep the same engine instance between turns. The cache is bounded and stored in
+memory; `clear_cache()` resets it. Cached mate scores are normalized to the
+position so that a new root does not corrupt distances. The default session
+attempts an exact proof with at most 14 empty cells, after iterative deepening,
+using the same node budget and time limit. A failed proof retains the last
+completed depth. Time limits are cooperative and may have small scheduling
+overhead. Existing standalone search APIs retain their behavior. The named CLI presets reuse a session; Expert and Master also enable automatic endgame proofs.
+
+## Native integration
+
+`cargo build --release --lib` builds the Rust library and a native shared
+library. The scalar C ABI in `include/renzy_connect_four.h` is suitable
+for wrapping with Android JNI. It accepts packed move sequences and supplies
+a legal column or an error sentinel. It is stateless; persistent engine
+sessions use the Rust API. Android ABI cross-compilation and Java/JNI
+bindings are not included yet.
 
 ## Checks
 
@@ -126,7 +163,7 @@ cargo test
 cargo build --release
 ```
 
-Build 009 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. Android bindings are planned for later builds.
+Build 010 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. A scalar C ABI is available for a future Android JNI bridge.
 
 ## Benchmark
 
@@ -134,8 +171,8 @@ Build 009 is a depth-limited engine, not a perfect solver. The regular engine re
 cargo run --release --example benchmark
 ```
 
-The benchmark reports searched nodes, scores, selected columns, and elapsed microseconds for five fixed positions at depth 8. CI compares scores and aggregate node count against the pinned Build 002 commit. Times vary by machine. The adaptive benchmark compares completed depth, score,
-and total nodes against the pinned Build 006 commit.
+The benchmark reports searched nodes, scores, selected columns, and elapsed microseconds for five fixed positions at depth 8. CI compares scores and aggregate node count against the pinned Build 009 commit. Times vary by machine. The adaptive benchmark compares completed depth, score,
+and total nodes against the pinned Build 009 commit.
 
 ```sh
 cargo run --release --example adaptive_benchmark
@@ -150,7 +187,7 @@ and converted back before being used for move ordering. `Board::mirrored()`
 returns a reflected copy without changing the turn, outcome or move count.
 
 Equally scored moves may differ between mirrored positions; their scores remain
-equivalent. The cache is still per search, not persistent across turns.
+equivalent. Standalone functions use per-search caches; reusable sessions retain them.
 
 ## Cache diagnostics
 

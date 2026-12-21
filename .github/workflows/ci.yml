@@ -24,11 +24,15 @@ jobs:
         run: cargo +stable clippy --all-targets -- -D warnings
       - name: Release build
         run: cargo +stable build --release
-      - name: Benchmark against Build 008
+      - name: Native C ABI smoke test
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/native_smoke.c -Ltarget/release -lrenzy_connect_four -Wl,-rpath,"$PWD/target/release" -o /tmp/renzy-native-smoke
+          /tmp/renzy-native-smoke
+      - name: Benchmark against Build 009
         shell: bash
         run: |
           baseline=$(mktemp -d)
-          git archive 2d91b38aea5b329241752028aba1bf96eed32fa0 | tar -x -C "$baseline"
+          git archive 499b091d561c826fe41aa71bc03e120a14c2af14 | tar -x -C "$baseline"
           mkdir -p "$baseline/examples"
           cp examples/benchmark.rs "$baseline/examples/"
           cargo +stable run --quiet --release --example benchmark --manifest-path "$baseline/Cargo.toml" | tee baseline.csv
@@ -51,11 +55,11 @@ jobs:
           assert after <= before, "fixed-depth aggregate node count regressed"
           print(f"TOTAL: {before} -> {after} nodes, {100*(before-after)/before:.1f}% reduction")
           PY
-      - name: Adaptive benchmark against Build 008
+      - name: Adaptive benchmark against Build 009
         shell: bash
         run: |
           baseline=$(mktemp -d)
-          git archive 2d91b38aea5b329241752028aba1bf96eed32fa0 | tar -x -C "$baseline"
+          git archive 499b091d561c826fe41aa71bc03e120a14c2af14 | tar -x -C "$baseline"
           cp examples/adaptive_benchmark.rs "$baseline/examples/"
           cargo +stable run --quiet --release --example adaptive_benchmark --manifest-path "$baseline/Cargo.toml" | tee adaptive-old.csv
           cargo +stable run --quiet --release --example adaptive_benchmark | tee adaptive-new.csv

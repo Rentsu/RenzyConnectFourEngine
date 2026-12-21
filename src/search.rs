@@ -3,9 +3,10 @@
 use crate::table::{Bound, Table};
 use crate::{Board, Outcome, HEIGHT, WIDTH};
 use std::cmp::Reverse;
+use std::time::{Duration, Instant};
 
 const ORDER: [usize; WIDTH] = [3, 2, 4, 1, 5, 0, 6];
-const WIN: i32 = 100_000;
+pub(crate) const WIN: i32 = 100_000;
 const INF: i32 = WIN + 1;
 const ASPIRATION: i32 = 256;
 const WINDOWS: [u64; 69] = windows();
@@ -86,6 +87,142 @@ pub struct EndgameReport {
     pub cache_hits: u64,
     pub cache_cutoffs: u64,
     pub budget_exhausted: bool,
+}
+
+/// Limits for a reusable engine session. A zero endgame threshold disables
+/// automatic exact solving. Time limits are cooperative, not hard deadlines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineLimits {
+    pub max_depth: u8,
+    pub node_budget: u64,
+    pub time_limit: Option<Duration>,
+    pub endgame_empty_cells: u8,
+}
+
+impl Default for EngineLimits {
+    fn default() -> Self {
+        Self {
+            max_depth: 10,
+            node_budget: 200_000,
+            time_limit: None,
+            endgame_empty_cells: 14,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    Completed,
+    NodeBudget,
+    TimeLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineReport {
+    pub result: SearchResult,
+    pub completed_depth: u8,
+    pub solved: Option<SolvedOutcome>,
+    pub total_nodes: u64,
+    pub cache_hits: u64,
+    pub cache_cutoffs: u64,
+    pub stop_reason: StopReason,
+}
+
+/// Reusable, single-owner search session. Its bounded cache survives calls,
+/// including searches after either player moves. Mate scores are stored
+/// relative to the cached position, not the current search root.
+pub struct Engine {
+    context: SearchContext,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new(DEFAULT_CACHE)
+    }
+}
+
+impl Engine {
+    pub fn new(cache_entries: usize) -> Self {
+        Self {
+            context: SearchContext::new(cache_entries, None, SearchOptions::default()),
+        }
+    }
+
+    pub fn clear_cache(&mut self) {
+        self.context.table.clear();
+    }
+
+    /// Run iterative deepening and, when eligible, attempt an exact proof
+    /// using the remaining time and node budget. A failed proof preserves
+    /// the last completed regular search.
+    pub fn search(&mut self, board: &Board, limits: EngineLimits) -> Option<EngineReport> {
+        if board.outcome() != Outcome::Ongoing {
+            return None;
+        }
+
+        let context = &mut self.context;
+        context.nodes = 0;
+        context.limit = Some(limits.node_budget);
+        context.timer = limits.time_limit.map(|limit| (Instant::now(), limit));
+        context.time_exhausted = false;
+        context.exact_mode = false;
+        context.history = [[0; WIDTH]; 2];
+        context.killers = [[WIDTH; 2]; MAX_PLIES + 1];
+        context.pvs_researches = 0;
+        context.table.reset_stats();
+
+        let remaining = MAX_PLIES as u8 - board.move_count();
+        let adaptive = adaptive_with_context(board, limits.max_depth.min(remaining), context)?;
+        let mut result = adaptive.result;
+        let mut completed_depth = adaptive.completed_depth;
+        let mut interrupted = adaptive.budget_exhausted;
+        let mut solved = proven_outcome(result.score, completed_depth, remaining);
+
+        if !interrupted && solved.is_none() && remaining <= limits.endgame_empty_cells {
+            context.exact_mode = true;
+            match search_depth(board, remaining, context, Some(result.column), -INF, INF) {
+                Some(exact) => {
+                    result = exact;
+                    completed_depth = remaining;
+                    solved = proven_outcome(exact.score, remaining, remaining);
+                }
+                None => interrupted = true,
+            }
+        }
+
+        let stop_reason = if context.time_exhausted {
+            StopReason::TimeLimit
+        } else if interrupted {
+            StopReason::NodeBudget
+        } else {
+            StopReason::Completed
+        };
+
+        Some(EngineReport {
+            result,
+            completed_depth,
+            solved,
+            total_nodes: context.nodes,
+            cache_hits: context.table.hits,
+            cache_cutoffs: context.table.cutoffs,
+            stop_reason,
+        })
+    }
+}
+
+fn proven_outcome(score: i32, depth: u8, remaining: u8) -> Option<SolvedOutcome> {
+    if depth == 0 {
+        return None;
+    }
+    if score >= WIN - MAX_PLIES as i32 {
+        Some(SolvedOutcome::WinIn((WIN - score) as u8))
+    } else if score <= MAX_PLIES as i32 - WIN {
+        Some(SolvedOutcome::LossIn((WIN + score) as u8))
+    } else if depth >= remaining && score == 0 {
+        Some(SolvedOutcome::Draw)
+    } else {
+        None
+    }
 }
 
 const DEFAULT_CACHE: usize = 65_536;
@@ -177,6 +314,15 @@ pub fn search_adaptive_with_options(
         return None;
     }
 
+    let mut context = SearchContext::new(limits.cache_entries, Some(limits.node_budget), options);
+    adaptive_with_context(board, limits.max_depth, &mut context)
+}
+
+fn adaptive_with_context(
+    board: &Board,
+    max_depth: u8,
+    context: &mut SearchContext,
+) -> Option<AdaptiveReport> {
     let moves = TacticalMoves::new(board, 2);
     let (column, _) = ordered_children(board, 2, moves, ORDER, None).next()?;
     let mut result = SearchResult {
@@ -187,9 +333,8 @@ pub fn search_adaptive_with_options(
     let mut completed_depth = 0;
     let mut budget_exhausted = false;
     let mut aspiration_researches = 0;
-    let mut context = SearchContext::new(limits.cache_entries, Some(limits.node_budget), options);
 
-    for depth in 1..=limits.max_depth.clamp(1, 10) {
+    for depth in 1..=max_depth.clamp(1, 10) {
         let start_nodes = context.nodes;
         let preferred = (completed_depth != 0).then_some(result.column);
         let (alpha, beta) = if completed_depth >= 2 {
@@ -200,12 +345,12 @@ pub fn search_adaptive_with_options(
         } else {
             (-INF, INF)
         };
-        let mut attempt = search_depth(board, depth, &mut context, preferred, alpha, beta);
+        let mut attempt = search_depth(board, depth, context, preferred, alpha, beta);
 
         if let Some(narrow) = attempt {
             if narrow.score <= alpha || narrow.score >= beta {
                 aspiration_researches += 1;
-                attempt = search_depth(board, depth, &mut context, Some(narrow.column), -INF, INF);
+                attempt = search_depth(board, depth, context, Some(narrow.column), -INF, INF);
             }
         }
 
@@ -279,6 +424,8 @@ struct SearchContext {
     history: [[u32; WIDTH]; 2],
     killers: [[usize; 2]; MAX_PLIES + 1],
     exact_mode: bool,
+    timer: Option<(Instant, Duration)>,
+    time_exhausted: bool,
     pvs_researches: u64,
 }
 
@@ -292,6 +439,8 @@ impl SearchContext {
             history: [[0; WIDTH]; 2],
             killers: [[WIDTH; 2]; MAX_PLIES + 1],
             exact_mode: false,
+            timer: None,
+            time_exhausted: false,
             pvs_researches: 0,
         }
     }
@@ -374,6 +523,14 @@ impl SearchContext {
             return None;
         }
 
+        if self
+            .timer
+            .is_some_and(|(start, limit)| start.elapsed() >= limit)
+        {
+            self.time_exhausted = true;
+            return None;
+        }
+
         self.nodes += 1;
 
         match board.outcome() {
@@ -406,7 +563,7 @@ impl SearchContext {
 
         let (key, reflected) = board.canonical_position_key();
 
-        if let Some(score) = self.table.probe(key, depth, alpha, beta) {
+        if let Some(score) = self.table.probe(key, depth, alpha, beta, ply) {
             return Some(score);
         }
 
@@ -419,8 +576,13 @@ impl SearchContext {
         let moves = TacticalMoves::new(board, depth);
         if let Some((column, score)) = moves.forced_score(depth, ply) {
             let canonical_column = orient_column(column, reflected);
-            self.table
-                .store(key, depth, score, Bound::Exact, Some(canonical_column));
+            self.table.store(
+                key,
+                depth,
+                crate::table::encode_score(score, ply),
+                Bound::Exact,
+                Some(canonical_column),
+            );
             return Some(score);
         }
 
@@ -471,7 +633,13 @@ impl SearchContext {
         };
 
         let canonical_column = best_column.map(|column| orient_column(column, reflected));
-        self.table.store(key, depth, best, bound, canonical_column);
+        self.table.store(
+            key,
+            depth,
+            crate::table::encode_score(best, ply),
+            bound,
+            canonical_column,
+        );
         Some(best)
     }
 }
