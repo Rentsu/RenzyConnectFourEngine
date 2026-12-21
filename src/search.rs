@@ -374,7 +374,8 @@ impl Engine {
         context.begin_session(limits);
         let remaining = MAX_PLIES as u8 - board.move_count();
         let moves = TacticalMoves::new(board, 2);
-        let (fallback_column, _) = ordered_children(board, 2, moves, ORDER, None, SearchProfile::Baseline).next()?;
+        let (fallback_column, _) =
+            ordered_children(board, 2, moves, ORDER, None, SearchProfile::Baseline).next()?;
         let target = limits.max_depth.clamp(1, 10).min(remaining);
         let max_lines = max_lines.clamp(1, WIDTH);
         let mut lines = Vec::new();
@@ -507,7 +508,8 @@ fn extend_pv(
         let order = context.ordered_columns(hint, depth, ply);
         let moves = TacticalMoves::new(&board, depth);
         let mut selected = None;
-        for (column, child) in ordered_children(&board, depth, moves, order, hint, context.profile) {
+        for (column, child) in ordered_children(&board, depth, moves, order, hint, context.profile)
+        {
             let candidate = -context.negamax(&child, depth - 1, ply as i32 + 1, -INF, INF)?;
             if candidate == score {
                 selected = Some((column, child));
@@ -554,7 +556,8 @@ pub fn solve_endgame(
 
     let depth = MAX_PLIES as u8 - board.move_count();
     let moves = TacticalMoves::new(board, depth);
-    let (fallback, _) = ordered_children(board, depth, moves, ORDER, None, SearchProfile::Baseline).next()?;
+    let (fallback, _) =
+        ordered_children(board, depth, moves, ORDER, None, SearchProfile::Baseline).next()?;
     let mut context =
         SearchContext::new(cache_entries, Some(node_budget), SearchOptions::default());
     context.exact_mode = true;
@@ -637,7 +640,8 @@ fn adaptive_with_context(
     context: &mut SearchContext,
 ) -> Option<AdaptiveReport> {
     let moves = TacticalMoves::new(board, 2);
-    let (column, _) = ordered_children(board, 2, moves, ORDER, None, SearchProfile::Baseline).next()?;
+    let (column, _) =
+        ordered_children(board, 2, moves, ORDER, None, SearchProfile::Baseline).next()?;
     let mut result = SearchResult {
         column,
         score: 0,
@@ -707,7 +711,8 @@ fn search_depth(
 
     let order = context.ordered_columns(preferred, depth, 0);
     let moves = TacticalMoves::new(board, depth);
-    for (column, child) in ordered_children(board, depth, moves, order, preferred, context.profile) {
+    for (column, child) in ordered_children(board, depth, moves, order, preferred, context.profile)
+    {
         let score = context.child_score(&child, depth - 1, 1, alpha, beta, best.is_none())?;
 
         if score > best_score {
@@ -939,7 +944,8 @@ impl SearchContext {
 
         let order = self.ordered_columns(preferred, depth, ply as usize);
 
-        for (column, child) in ordered_children(board, depth, moves, order, preferred, self.profile) {
+        for (column, child) in ordered_children(board, depth, moves, order, preferred, self.profile)
+        {
             let score = self.child_score(
                 &child,
                 depth - 1,
