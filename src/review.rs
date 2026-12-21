@@ -132,7 +132,9 @@ impl Engine {
                 ..limits
             };
             // Validation guarantees an ongoing board and a legal played move.
-            let report = self.analyze(&board, per_move, WIDTH).expect("valid prefix");
+            let report = self
+                .analyze_scores(&board, per_move, WIDTH)
+                .expect("valid prefix");
             let assessment = report.assess_move(column);
             let player = board.turn();
             let summary = match player {

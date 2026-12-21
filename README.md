@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 021
+## Build 022
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -21,6 +21,7 @@ An independent four-in-a-row engine written in Rust.
 - MultiPV analysis with ranked root scores and verified principal variations
 - Same-depth move-quality review with mate-aware classification
 - Full game review with shared limits and per-player accuracy/coverage
+- Score-only root analysis for faster game review without PV reconstruction
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
 - Principal variation search (PVS) for adaptive search
@@ -288,6 +289,39 @@ only with the review depth and coverage in mind; it is a heuristic quality
 index, not a win probability, calibrated Elo, or perfect-play score.
 The Java JNI wrapper exposes the same native game review and summaries.
 
+## Score-only analysis
+
+```rust
+use renzy_connect_four::{Board, Engine, EngineLimits};
+
+let report = Engine::default()
+    .analyze_scores(&Board::new(), EngineLimits::default(), 7)
+    .unwrap();
+if let Some(review) = report.assess_move(3) {
+    println!("{:?}: loss {}", review.quality, review.score_loss);
+}
+```
+
+Score-only analysis shares the same full-window root scoring, sorting,
+iterative-deepening, proof and move-quality logic as full MultiPV. Its
+`RootScore` records have no principal variation. It completes an iteration
+when every legal root score is available; full MultiPV additionally requires
+verified continuations. Game review now uses score-only analysis internally,
+so no Java API change is needed. Single-position `analyze()` still returns
+complete verified PVs. Under finite budgets, review may finish a different
+depth, so labels and coverage may change; same-depth scores are equivalent.
+
+```sh
+cargo run --release --example review_benchmark
+```
+
+CI runs the identical seeded workload against pinned Build 021 at fixed
+depth and a limited node budget. It checks all fixed-depth assessments
+and same-depth limited-budget assessments, gates aggregate fixed-depth
+node count, and reports coverage, depth sums and elapsed time. Download
+the `renzy-connect-four-review-report` artifact for the CSVs. Timing
+depends on the machine and is informational, not Android latency.
+
 ## Native integration
 
 `cargo build --release --lib` builds the Rust library and a native shared
@@ -307,7 +341,7 @@ cargo test
 cargo build --release
 ```
 
-Build 021 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 022 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

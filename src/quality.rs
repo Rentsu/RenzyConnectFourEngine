@@ -1,6 +1,6 @@
 //! Same-depth move review. Labels are heuristic, not Elo or win probabilities.
 
-use crate::{AnalysisReport, SolvedOutcome};
+use crate::{AnalysisLine, AnalysisReport, RootScore, ScoreReport, SolvedOutcome};
 
 /// Stable codes 1..=6 for the additive Java JNI analysis format.
 /// Unknown assessments are represented by None, not a guessed label.
@@ -42,18 +42,49 @@ impl AnalysisReport {
             .lines
             .iter()
             .find(|line| line.column == played_column)?;
-        let score_loss = best.score.saturating_sub(played.score).max(0);
-        Some(MoveAssessment {
-            played_column,
-            best_column: best.column,
-            completed_depth: self.completed_depth,
-            played_score: played.score,
-            best_score: best.score,
-            score_loss,
-            played_outcome: played.solved,
-            best_outcome: best.solved,
-            quality: classify(score_loss, best.solved, played.solved),
-        })
+        Some(assess(
+            self.completed_depth,
+            score_from_line(best),
+            score_from_line(played),
+        ))
+    }
+}
+
+impl ScoreReport {
+    /// Same-depth move assessment, without requiring any principal variation.
+    pub fn assess_move(&self, played_column: usize) -> Option<MoveAssessment> {
+        if self.completed_depth == 0 {
+            return None;
+        }
+        let best = *self.lines.first()?;
+        let played = *self
+            .lines
+            .iter()
+            .find(|line| line.column == played_column)?;
+        Some(assess(self.completed_depth, best, played))
+    }
+}
+
+fn score_from_line(line: &AnalysisLine) -> RootScore {
+    RootScore {
+        column: line.column,
+        score: line.score,
+        solved: line.solved,
+    }
+}
+
+fn assess(depth: u8, best: RootScore, played: RootScore) -> MoveAssessment {
+    let score_loss = best.score.saturating_sub(played.score).max(0);
+    MoveAssessment {
+        played_column: played.column,
+        best_column: best.column,
+        completed_depth: depth,
+        played_score: played.score,
+        best_score: best.score,
+        score_loss,
+        played_outcome: played.solved,
+        best_outcome: best.solved,
+        quality: classify(score_loss, best.solved, played.solved),
     }
 }
 

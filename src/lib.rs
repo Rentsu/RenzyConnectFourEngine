@@ -18,7 +18,7 @@ pub use review::{GameReview, PlayerReview, ReviewError, ReviewedMove};
 pub use search::{
     best_move, search_adaptive, search_adaptive_with_options, search_with_cache, solve_endgame,
     AdaptiveReport, AnalysisLine, AnalysisReport, EndgameReport, Engine, EngineLimits,
-    EngineReport, Evaluation, SearchLimits, SearchOptions, SearchReport, SearchResult,
-    SolvedOutcome, StopReason,
+    EngineReport, Evaluation, RootScore, ScoreReport, SearchLimits, SearchOptions, SearchReport,
+    SearchResult, SolvedOutcome, StopReason,
 };
 pub use table::CachePolicy;

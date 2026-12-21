@@ -235,3 +235,48 @@ jobs:
           name: renzy-connect-four-cache-report
           path: target/cache-report/
           if-no-files-found: error
+      - name: Compare game review with pinned Build 021
+        shell: bash
+        run: |
+          baseline=$(mktemp -d)
+          git archive 59a2e7fe5dfa677fd6a272f277ea62406341bc0c | tar -x -C "$baseline"
+          cp examples/review_benchmark.rs "$baseline/examples/"
+          mkdir -p target/review-report
+          cargo +stable run --quiet --release --example review_benchmark --manifest-path "$baseline/Cargo.toml" | tee target/review-report/build021.csv
+          cargo +stable run --quiet --release --example review_benchmark | tee target/review-report/build022.csv
+          python3 - <<'PY' | tee target/review-report/summary.txt
+          import csv
+          def read(path):
+              with open(path) as f:
+                  return {(r["game"], r["mode"]): r for r in csv.DictReader(f)}
+          old, new = read("target/review-report/build021.csv"), read("target/review-report/build022.csv")
+          assert old.keys() == new.keys() and len(old) == 16
+          fixed = [key for key in old if key[1] == "fixed"]
+          limited = [key for key in old if key[1] == "limited"]
+          for key in old:
+              a, b = old[key], new[key]
+              assert a["plies"] == b["plies"]
+              if key[1] == "fixed":
+                  for field in ("assessments", "rated", "depth_sum", "red", "yellow"):
+                      assert a[field] == b[field], f"{key}: {field} differs"
+              else:
+                  for x, y in zip(a["assessments"].split("|"), b["assessments"].split("|")):
+                      if x != "u" and y != "u" and x.split(":")[0] == y.split(":")[0]:
+                          assert x == y, f"{key}: same-depth assessment differs"
+          def total(rows, keys, field):
+              return sum(int(rows[key][field]) for key in keys)
+          a, b = total(old, fixed, "nodes"), total(new, fixed, "nodes")
+          print(f"FIXED: {a} -> {b} nodes ({100*(a-b)/a:.2f}% reduction)")
+          assert b < a, "score-only review must reduce aggregate node count"
+          a, b = total(old, fixed, "micros"), total(new, fixed, "micros")
+          print(f"FIXED: {a} -> {b} microseconds ({a/b:.2f}x, informational)")
+          a, b = total(old, limited, "rated"), total(new, limited, "rated")
+          print(f"LIMITED: {a} -> {b} rated moves")
+          a, b = total(old, limited, "depth_sum"), total(new, limited, "depth_sum")
+          print(f"LIMITED: {a} -> {b} completed-depth sum")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-review-report
+          path: target/review-report/
+          if-no-files-found: error

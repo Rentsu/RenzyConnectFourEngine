@@ -154,6 +154,39 @@ pub struct AnalysisReport {
     pub stop_reason: StopReason,
 }
 
+/// A ranked root move without a principal variation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootScore {
+    pub column: usize,
+    pub score: i32,
+    pub solved: Option<SolvedOutcome>,
+}
+
+/// Score-only analysis. Every returned move has a full-window score from
+/// the same completed depth. No continuation reconstruction is performed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScoreReport {
+    pub lines: Vec<RootScore>,
+    pub fallback_column: usize,
+    pub completed_depth: u8,
+    pub total_nodes: u64,
+    pub cache_hits: u64,
+    pub cache_cutoffs: u64,
+    pub stop_reason: StopReason,
+}
+
+struct RankedReport<T> {
+    lines: Vec<T>,
+    fallback_column: usize,
+    completed_depth: u8,
+    total_nodes: u64,
+    cache_hits: u64,
+    cache_cutoffs: u64,
+    stop_reason: StopReason,
+}
+
+type DepthSearch<T> = fn(&Board, u8, u8, usize, &mut SearchContext) -> Option<Vec<T>>;
+
 /// Leaf evaluation used by a reusable search session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Evaluation {
@@ -262,6 +295,51 @@ impl Engine {
         limits: EngineLimits,
         max_lines: usize,
     ) -> Option<AnalysisReport> {
+        let report = self.analyze_ranked(board, limits, max_lines, analyze_depth, |line| {
+            line.column
+        })?;
+        Some(AnalysisReport {
+            lines: report.lines,
+            fallback_column: report.fallback_column,
+            completed_depth: report.completed_depth,
+            total_nodes: report.total_nodes,
+            cache_hits: report.cache_hits,
+            cache_cutoffs: report.cache_cutoffs,
+            stop_reason: report.stop_reason,
+        })
+    }
+
+    /// Rank root scores without building PVs. All legal alternatives are
+    /// still scored independently before retaining the requested top lines.
+    /// A complete score-only iteration may fit within a smaller budget.
+    pub fn analyze_scores(
+        &mut self,
+        board: &Board,
+        limits: EngineLimits,
+        max_lines: usize,
+    ) -> Option<ScoreReport> {
+        let report = self.analyze_ranked(board, limits, max_lines, score_depth, |line| {
+            line.column
+        })?;
+        Some(ScoreReport {
+            lines: report.lines,
+            fallback_column: report.fallback_column,
+            completed_depth: report.completed_depth,
+            total_nodes: report.total_nodes,
+            cache_hits: report.cache_hits,
+            cache_cutoffs: report.cache_cutoffs,
+            stop_reason: report.stop_reason,
+        })
+    }
+
+    fn analyze_ranked<T>(
+        &mut self,
+        board: &Board,
+        limits: EngineLimits,
+        max_lines: usize,
+        depth_search: DepthSearch<T>,
+        column: impl Fn(&T) -> usize,
+    ) -> Option<RankedReport<T>> {
         if board.outcome() != Outcome::Ongoing {
             return None;
         }
@@ -278,7 +356,7 @@ impl Engine {
         let mut interrupted = false;
 
         for depth in 1..=target {
-            match analyze_depth(board, depth, remaining, max_lines, context) {
+            match depth_search(board, depth, remaining, max_lines, context) {
                 Some(next) => {
                     lines = next;
                     completed_depth = depth;
@@ -293,7 +371,7 @@ impl Engine {
         // A full-horizon analysis proves each returned move, not just the best.
         if !interrupted && target < remaining && remaining <= limits.endgame_empty_cells {
             context.exact_mode = true;
-            match analyze_depth(board, remaining, remaining, max_lines, context) {
+            match depth_search(board, remaining, remaining, max_lines, context) {
                 Some(next) => {
                     lines = next;
                     completed_depth = remaining;
@@ -302,8 +380,8 @@ impl Engine {
             }
         }
 
-        Some(AnalysisReport {
-            fallback_column: lines.first().map_or(fallback_column, |line| line.column),
+        Some(RankedReport {
+            fallback_column: lines.first().map_or(fallback_column, column),
             lines,
             completed_depth,
             total_nodes: context.nodes,
@@ -320,13 +398,13 @@ impl Engine {
     }
 }
 
-fn analyze_depth(
+fn score_depth(
     board: &Board,
     depth: u8,
     remaining: u8,
     max_lines: usize,
     context: &mut SearchContext,
-) -> Option<Vec<AnalysisLine>> {
+) -> Option<Vec<RootScore>> {
     // Never prune a legal root alternative: even a losing move needs its
     // own full-window score, not a fail-low bound from another root move.
     let mut scores = Vec::with_capacity(WIDTH);
@@ -335,20 +413,36 @@ fn analyze_depth(
             let mut child = *board;
             child.play(column).expect("legal root column");
             let score = -context.negamax(&child, depth - 1, 1, -INF, INF)?;
-            scores.push((column, score, child));
+            scores.push(RootScore {
+                column,
+                score,
+                solved: proven_outcome(score, depth, remaining),
+            });
         }
     }
-    scores.sort_by_key(|&(_, score, _)| Reverse(score));
+    scores.sort_by_key(|line| Reverse(line.score));
     scores.truncate(max_lines);
+    Some(scores)
+}
 
+fn analyze_depth(
+    board: &Board,
+    depth: u8,
+    remaining: u8,
+    max_lines: usize,
+    context: &mut SearchContext,
+) -> Option<Vec<AnalysisLine>> {
+    let scores = score_depth(board, depth, remaining, max_lines, context)?;
     let mut lines = Vec::with_capacity(scores.len());
-    for (column, score, child) in scores {
-        let mut pv = vec![column];
-        extend_pv(child, depth - 1, -score, context, &mut pv)?;
+    for line in scores {
+        let mut child = *board;
+        child.play(line.column).expect("legal root column");
+        let mut pv = vec![line.column];
+        extend_pv(child, depth - 1, -line.score, context, &mut pv)?;
         lines.push(AnalysisLine {
-            column,
-            score,
-            solved: proven_outcome(score, depth, remaining),
+            column: line.column,
+            score: line.score,
+            solved: line.solved,
             pv,
         });
     }

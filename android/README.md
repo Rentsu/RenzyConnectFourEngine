@@ -216,3 +216,13 @@ the engine closes. Older compatible native libraries support their existing
 APIs; hasGameReview() is false and reviewGame() throws
 UnsupportedOperationException. Renzy Arcade itself still requires importing
 the new wrapper and ARM64 binary and adding its game-review screen.
+
+
+## Build 022 review optimization
+
+Existing `reviewGame()` calls now use native score-only analysis, avoiding
+PV reconstruction that is not part of a game-review result. All root moves
+still receive full-window scores at each completed depth. The same-depth
+quality and accuracy rules are unchanged; finite budgets may complete
+different depths. The single-position `analyze()` API still supplies PVs.
+No Java source change or new JNI symbol is required.
