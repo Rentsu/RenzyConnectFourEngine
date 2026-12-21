@@ -153,6 +153,12 @@ impl Board {
         }
     }
 
+    /// True only when both players' pieces are horizontally symmetric.
+    pub fn is_symmetric(&self) -> bool {
+        let key = self.position_key();
+        key == mirror_columns(key)
+    }
+
     /// Return the smaller of the direct and reflected keys, and whether the
     /// key uses the reflected orientation. Cached columns must be reflected
     /// back when the second value is true.

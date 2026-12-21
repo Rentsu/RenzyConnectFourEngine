@@ -196,6 +196,14 @@ pub enum Evaluation {
     ThreatAware,
 }
 
+/// Select the search strategy independently of evaluation and cache capacity.
+/// Advanced uses safe mirror and mate-range pruning with experimental ordering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchProfile {
+    Baseline,
+    Advanced,
+}
+
 /// Reusable, single-owner search session. Its bounded cache survives calls,
 /// including searches after either player moves. Mate scores are stored
 /// relative to the cached position, not the current search root.
@@ -227,9 +235,29 @@ impl Engine {
         evaluation: Evaluation,
         policy: CachePolicy,
     ) -> Self {
-        let mut context =
-            SearchContext::with_policy(cache_entries, None, SearchOptions::default(), policy);
+        Self::with_search_profile(cache_entries, evaluation, policy, SearchProfile::Baseline)
+    }
+
+    /// Select an experimental search profile without changing the evaluator
+    /// or memory capacity. Existing constructors retain the baseline profile.
+    pub fn with_search_profile(
+        cache_entries: usize,
+        evaluation: Evaluation,
+        policy: CachePolicy,
+        profile: SearchProfile,
+    ) -> Self {
+        let options = if profile == SearchProfile::Advanced {
+            SearchOptions {
+                history_heuristic: true,
+                killer_moves: true,
+                ..SearchOptions::default()
+            }
+        } else {
+            SearchOptions::default()
+        };
+        let mut context = SearchContext::with_policy(cache_entries, None, options, policy);
         context.evaluation = evaluation;
+        context.profile = profile;
         Self { context }
     }
 
@@ -346,7 +374,7 @@ impl Engine {
         context.begin_session(limits);
         let remaining = MAX_PLIES as u8 - board.move_count();
         let moves = TacticalMoves::new(board, 2);
-        let (fallback_column, _) = ordered_children(board, 2, moves, ORDER, None).next()?;
+        let (fallback_column, _) = ordered_children(board, 2, moves, ORDER, None, SearchProfile::Baseline).next()?;
         let target = limits.max_depth.clamp(1, 10).min(remaining);
         let max_lines = max_lines.clamp(1, WIDTH);
         let mut lines = Vec::new();
@@ -405,12 +433,24 @@ fn score_depth(
 ) -> Option<Vec<RootScore>> {
     // Never prune a legal root alternative: even a losing move needs its
     // own full-window score, not a fail-low bound from another root move.
+    // On a reflected-identical board, a mirror sibling has precisely the
+    // same score. Retain both columns in the result without duplicate work.
     let mut scores = Vec::with_capacity(WIDTH);
+    let symmetric = board.is_symmetric();
+    let mut known = [None; WIDTH];
     for column in ORDER {
         if board.can_play(column) {
-            let mut child = *board;
-            child.play(column).expect("legal root column");
-            let score = -context.negamax(&child, depth - 1, 1, -INF, INF)?;
+            let score = if let Some(score) = known[column] {
+                score
+            } else {
+                let mut child = *board;
+                child.play(column).expect("legal root column");
+                let score = -context.negamax(&child, depth - 1, 1, -INF, INF)?;
+                if symmetric {
+                    known[WIDTH - 1 - column] = Some(score);
+                }
+                score
+            };
             scores.push(RootScore {
                 column,
                 score,
@@ -467,7 +507,7 @@ fn extend_pv(
         let order = context.ordered_columns(hint, depth, ply);
         let moves = TacticalMoves::new(&board, depth);
         let mut selected = None;
-        for (column, child) in ordered_children(&board, depth, moves, order, hint) {
+        for (column, child) in ordered_children(&board, depth, moves, order, hint, context.profile) {
             let candidate = -context.negamax(&child, depth - 1, ply as i32 + 1, -INF, INF)?;
             if candidate == score {
                 selected = Some((column, child));
@@ -514,7 +554,7 @@ pub fn solve_endgame(
 
     let depth = MAX_PLIES as u8 - board.move_count();
     let moves = TacticalMoves::new(board, depth);
-    let (fallback, _) = ordered_children(board, depth, moves, ORDER, None).next()?;
+    let (fallback, _) = ordered_children(board, depth, moves, ORDER, None, SearchProfile::Baseline).next()?;
     let mut context =
         SearchContext::new(cache_entries, Some(node_budget), SearchOptions::default());
     context.exact_mode = true;
@@ -597,7 +637,7 @@ fn adaptive_with_context(
     context: &mut SearchContext,
 ) -> Option<AdaptiveReport> {
     let moves = TacticalMoves::new(board, 2);
-    let (column, _) = ordered_children(board, 2, moves, ORDER, None).next()?;
+    let (column, _) = ordered_children(board, 2, moves, ORDER, None, SearchProfile::Baseline).next()?;
     let mut result = SearchResult {
         column,
         score: 0,
@@ -667,7 +707,7 @@ fn search_depth(
 
     let order = context.ordered_columns(preferred, depth, 0);
     let moves = TacticalMoves::new(board, depth);
-    for (column, child) in ordered_children(board, depth, moves, order, preferred) {
+    for (column, child) in ordered_children(board, depth, moves, order, preferred, context.profile) {
         let score = context.child_score(&child, depth - 1, 1, alpha, beta, best.is_none())?;
 
         if score > best_score {
@@ -695,6 +735,7 @@ struct SearchContext {
     limit: Option<u64>,
     options: SearchOptions,
     evaluation: Evaluation,
+    profile: SearchProfile,
     history: [[u32; WIDTH]; 2],
     killers: [[usize; 2]; MAX_PLIES + 1],
     exact_mode: bool,
@@ -720,6 +761,7 @@ impl SearchContext {
             limit,
             options,
             evaluation: Evaluation::Classic,
+            profile: SearchProfile::Baseline,
             history: [[0; WIDTH]; 2],
             killers: [[WIDTH; 2]; MAX_PLIES + 1],
             exact_mode: false,
@@ -841,10 +883,12 @@ impl SearchContext {
             Outcome::Ongoing => {}
         }
 
-        if self.exact_mode {
+        if self.exact_mode || self.profile == SearchProfile::Advanced {
             // On an ongoing board, the quickest win is one ply away and
             // the quickest loss is two. Values outside this interval cannot
-            // affect the exact minimax result.
+            // affect the minimax result. Horizon evaluations are far inside
+            // this range as well, so the advanced profile can use it in
+            // depth-limited searches.
             let lower = ply + 2 - WIN;
             let upper = WIN - ply - 1;
             if alpha >= upper {
@@ -895,7 +939,7 @@ impl SearchContext {
 
         let order = self.ordered_columns(preferred, depth, ply as usize);
 
-        for (column, child) in ordered_children(board, depth, moves, order, preferred) {
+        for (column, child) in ordered_children(board, depth, moves, order, preferred, self.profile) {
             let score = self.child_score(
                 &child,
                 depth - 1,
@@ -1032,7 +1076,7 @@ impl TacticalMoves {
 
     /// Favor moves creating winning squares, with extra weight for squares
     /// that become immediately playable. Called only for candidate moves.
-    fn threat_rank(self, column: usize) -> u32 {
+    fn threat_rank(self, column: usize, profile: SearchProfile) -> u32 {
         let bit = self.candidates & column_mask(column);
         if bit == 0 {
             return 0;
@@ -1040,7 +1084,14 @@ impl TacticalMoves {
 
         let occupied = self.occupied | bit;
         let threats = winning_squares(self.own | bit) & PLAYABLE & !occupied;
-        threats.count_ones() + (threats & playable_squares(occupied)).count_ones()
+        let playable = (threats & playable_squares(occupied)).count_ones();
+        if profile == SearchProfile::Advanced {
+            // Playable threats take priority over any number of floating
+            // threats. History and killer ordering break equal ranks.
+            64 * playable + threats.count_ones()
+        } else {
+            threats.count_ones() + playable
+        }
     }
 }
 
@@ -1067,17 +1118,26 @@ fn ordered_children(
     moves: TacticalMoves,
     mut order: [usize; WIDTH],
     preferred: Option<usize>,
+    profile: SearchProfile,
 ) -> impl Iterator<Item = (usize, Board)> + '_ {
     if depth >= 2 {
-        let ranks: [u32; WIDTH] = std::array::from_fn(|column| moves.threat_rank(column));
+        let ranks: [u32; WIDTH] = std::array::from_fn(|column| moves.threat_rank(column, profile));
         order.sort_by_key(|&column| Reverse((Some(column) == preferred, ranks[column])));
     }
 
+    let symmetric = profile == SearchProfile::Advanced && board.is_symmetric();
+    let mut seen = 0u8;
     order.into_iter().filter_map(move |column| {
         if moves.candidates & column_mask(column) == 0 {
             return None;
         }
 
+        if symmetric {
+            if seen & (1 << (WIDTH - 1 - column)) != 0 {
+                return None;
+            }
+            seen |= 1 << column;
+        }
         let mut child = *board;
         child.play(column).expect("candidate is legal");
         Some((column, child))

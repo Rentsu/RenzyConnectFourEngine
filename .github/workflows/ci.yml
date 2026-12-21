@@ -280,3 +280,25 @@ jobs:
           name: renzy-connect-four-review-report
           path: target/review-report/
           if-no-files-found: error
+      - name: Compare advanced search profile
+        run: |
+          mkdir -p target/ordering-report
+          cargo +stable run --quiet --release --example ordering_benchmark | tee target/ordering-report/profiles.csv
+          python3 - <<'PY' | tee target/ordering-report/summary.txt
+          import csv
+          with open("target/ordering-report/profiles.csv") as f:
+              rows = {(int(r["capacity"]), r["mode"], r["profile"]): r for r in csv.DictReader(f)}
+          assert len(rows) == 8
+          for cap in (1024, 65536):
+              for mode in ("gameplay", "ranked"):
+                  a, b = (rows[cap, mode, p] for p in ("baseline", "advanced"))
+                  assert a["positions"] == b["positions"]
+                  old, new = int(a["nodes"]), int(b["nodes"])
+                  t1, t2 = int(a["micros"]), int(b["micros"])
+                  print(f"{cap} {mode}: {old} -> {new} nodes ({100*(old-new)/old:.2f}% reduction), {t1/t2:.2f}x speed")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-ordering-report
+          path: target/ordering-report/
+          if-no-files-found: error

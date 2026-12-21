@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 022
+## Build 023
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -22,6 +22,8 @@ An independent four-in-a-row engine written in Rust.
 - Same-depth move-quality review with mate-aware classification
 - Full game review with shared limits and per-player accuracy/coverage
 - Score-only root analysis for faster game review without PV reconstruction
+- Exact mirror-score reuse at symmetric roots
+- Optional advanced search profile with mirror and mate-range pruning
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
 - Principal variation search (PVS) for adaptive search
@@ -322,6 +324,40 @@ node count, and reports coverage, depth sums and elapsed time. Download
 the `renzy-connect-four-review-report` artifact for the CSVs. Timing
 depends on the machine and is informational, not Android latency.
 
+## Advanced search profile
+
+```rust
+use renzy_connect_four::{Board, CachePolicy, Engine, EngineLimits, Evaluation, SearchProfile};
+
+let mut engine = Engine::with_search_profile(
+    65_536,
+    Evaluation::Classic,
+    CachePolicy::DirectMapped,
+    SearchProfile::Advanced,
+);
+let report = engine.search(&Board::new(), EngineLimits::default());
+```
+
+All ranked analysis now reuses exact mirror-sibling scores on a board that
+is identical under horizontal reflection, retaining both columns even with
+the cache disabled. The opt-in Advanced profile also skips equivalent
+internal branches, prefers playable threats over floating threats, uses
+history/killer tie-breaking, and applies safe mate-distance score bounds
+to depth-limited searches. It never uses speculative reductions or
+forward-pruning of unsolved moves. The evaluator and cache policy are
+independently selectable; existing constructors and native defaults retain
+the Baseline profile.
+
+```sh
+cargo run --release --example ordering_benchmark
+```
+
+CI tests complete-depth score/proof parity across seeded positions,
+evaluators and cache policies. The ordering report compares gameplay and
+ranked analysis at two cache sizes. Node and timing gains vary by workload;
+the profile remains opt-in until device-level results justify a default
+change.
+
 ## Native integration
 
 `cargo build --release --lib` builds the Rust library and a native shared
@@ -341,7 +377,7 @@ cargo test
 cargo build --release
 ```
 
-Build 022 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 023 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
