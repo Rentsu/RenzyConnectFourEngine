@@ -279,6 +279,12 @@ impl Engine {
         Self { context }
     }
 
+    /// Opt into parity-aware aspiration windows for gameplay search.
+    /// Existing sessions default to the fixed window. Ranked analysis is unchanged.
+    pub fn set_adaptive_aspiration(&mut self, enabled: bool) {
+        self.context.adaptive_aspiration = enabled;
+    }
+
     pub fn clear_cache(&mut self) {
         self.context.table.clear();
     }
@@ -650,6 +656,28 @@ pub fn search_adaptive_with_options(
     adaptive_with_context(board, limits.max_depth, &mut context)
 }
 
+/// Odd and even horizons often have different evaluations. Predict from the
+/// last completed depth of the same parity and expand with observed drift.
+fn aspiration_window(depth: u8, scores: &[i32; 11], adaptive: bool) -> (i32, i32) {
+    let depth = usize::from(depth);
+    if depth <= 2 {
+        return (-INF, INF);
+    }
+    let (center, width) = if adaptive {
+        let center = scores[depth - 2];
+        let width = if depth >= 5 {
+            let drift = (center - scores[depth - 4]).abs();
+            (128 + 2 * drift).clamp(128, 1024)
+        } else {
+            ASPIRATION
+        };
+        (center, width)
+    } else {
+        (scores[depth - 1], ASPIRATION)
+    };
+    ((center - width).max(-INF), (center + width).min(INF))
+}
+
 fn adaptive_with_context(
     board: &Board,
     max_depth: u8,
@@ -665,18 +693,12 @@ fn adaptive_with_context(
     let mut completed_depth = 0;
     let mut budget_exhausted = false;
     let mut aspiration_researches = 0;
+    let mut scores = [0; 11];
 
     for depth in 1..=max_depth.clamp(1, 10) {
         let start_nodes = context.nodes;
         let preferred = (completed_depth != 0).then_some(result.column);
-        let (alpha, beta) = if completed_depth >= 2 {
-            (
-                (result.score - ASPIRATION).max(-INF),
-                (result.score + ASPIRATION).min(INF),
-            )
-        } else {
-            (-INF, INF)
-        };
+        let (alpha, beta) = aspiration_window(depth, &scores, context.adaptive_aspiration);
         let mut attempt = search_depth(board, depth, context, preferred, alpha, beta);
 
         if let Some(narrow) = attempt {
@@ -691,6 +713,7 @@ fn adaptive_with_context(
                 next.nodes = context.nodes - start_nodes;
                 result = next;
                 completed_depth = depth;
+                scores[usize::from(depth)] = result.score;
                 if result.score.abs() >= WIN - (WIDTH * HEIGHT) as i32 {
                     break;
                 }
@@ -755,6 +778,7 @@ struct SearchContext {
     options: SearchOptions,
     evaluation: Evaluation,
     profile: SearchProfile,
+    adaptive_aspiration: bool,
     history: [[u32; WIDTH]; 2],
     killers: [[usize; 2]; MAX_PLIES + 1],
     exact_mode: bool,
@@ -781,6 +805,7 @@ impl SearchContext {
             options,
             evaluation: Evaluation::Classic,
             profile: SearchProfile::Baseline,
+            adaptive_aspiration: false,
             history: [[0; WIDTH]; 2],
             killers: [[WIDTH; 2]; MAX_PLIES + 1],
             exact_mode: false,
@@ -1720,6 +1745,41 @@ mod tests {
                 let nodes = context.nodes;
                 assert_eq!(context.negamax(&board, depth, 0, -INF, INF), Some(exact));
                 assert_eq!(context.nodes, nodes + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn aspiration_uses_completed_same_parity_scores_and_bounded_width() {
+        let mut scores = [0; 11];
+        scores[1] = -80;
+        scores[2] = 140;
+        scores[3] = -60;
+        scores[4] = 200;
+        assert_eq!(aspiration_window(2, &scores, true), (-INF, INF));
+        assert_eq!(aspiration_window(3, &scores, true), (-336, 176));
+        assert_eq!(aspiration_window(3, &scores, false), (-116, 396));
+        assert_eq!(aspiration_window(5, &scores, true), (-228, 108));
+        scores[3] = 10_000;
+        assert_eq!(aspiration_window(5, &scores, true), (8976, 11024));
+    }
+
+    #[test]
+    fn adaptive_aspiration_preserves_completed_scores_and_shared_budget() {
+        let mut board = Board::new();
+        for column in [3, 2, 3, 4, 1, 5, 2] {
+            board.play(column).unwrap();
+        }
+        for budget in [0, 1, 100, 10_000, 1_000_000] {
+            let mut context = SearchContext::new(1024, Some(budget), SearchOptions::default());
+            context.adaptive_aspiration = true;
+            let report = adaptive_with_context(&board, 8, &mut context).unwrap();
+            assert!(report.total_nodes <= budget);
+            assert!(board.can_play(report.result.column));
+            assert!(report.aspiration_researches <= 6);
+            if report.completed_depth > 0 {
+                let reference = search_with_cache(&board, report.completed_depth, 0).unwrap();
+                assert_eq!(report.result.score, reference.result.score);
             }
         }
     }

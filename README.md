@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 027
+## Build 028
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -31,6 +31,7 @@ An independent four-in-a-row engine written in Rust.
 - Single-pass stable candidate ranking with precomputed priority keys
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
+- Optional parity-aware aspiration windows for gameplay
 - Principal variation search (PVS) for adaptive search
 - Optional history and killer-move ordering heuristics
 - Budgeted exact endgame solver with mate-distance pruning and solved-position caching
@@ -86,6 +87,23 @@ score and tag fields, so entries remain 16 bytes with the full 64-bit key,
 search depth, move hint and generation intact. The probe can narrow both sides
 of the window or cut off with either bound. Equal bounds become exact;
 contradictory intervals are not fused. `Dual` is experimental and opt-in.
+
+## Adaptive aspiration
+
+```rust
+use renzy_connect_four::Engine;
+
+let mut engine = Engine::default();
+engine.set_adaptive_aspiration(true);
+```
+
+Build 028 optionally predicts each gameplay score using the last completed
+depth of the same parity, with a 128–1024 score-unit half-window based on
+recent same-parity drift. Depths one and two use full windows. A failed
+narrow search gets at most one full-window retry, charged to the shared
+budget; only completed iterations are returned. Ranked analysis and default
+constructors are unchanged. The fixed-depth A/B benchmark is available via
+`cargo run --release --example aspiration_benchmark`.
 
 ## Run
 
@@ -440,7 +458,7 @@ cargo test
 cargo build --release
 ```
 
-Build 027 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 028 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

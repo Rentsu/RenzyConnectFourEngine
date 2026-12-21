@@ -400,3 +400,13 @@ jobs:
           name: renzy-connect-four-bound-report
           path: target/bound-report/
           if-no-files-found: error
+
+      - name: Compare adaptive aspiration windows
+        run: |
+          mkdir -p target/aspiration-report
+          cargo +stable run --quiet --release --example aspiration_benchmark | tee target/aspiration-report/aspiration.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-aspiration-report
+          path: target/aspiration-report/
+          if-no-files-found: error
