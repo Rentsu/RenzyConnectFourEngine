@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 019
+## Build 020
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -19,6 +19,7 @@ An independent four-in-a-row engine written in Rust.
 - Exact, lower and upper score bounds with cache collision verification
 - Iterative deepening with a shared node budget and legal fallback
 - MultiPV analysis with ranked root scores and verified principal variations
+- Same-depth move-quality review with mate-aware classification
 - Previous principal move and same-depth-parity transposition-table move hints in adaptive search
 - Aspiration windows with full-window retry on failure
 - Principal variation search (PVS) for adaptive search
@@ -193,6 +194,46 @@ than single-move search and does not change normal gameplay or its defaults.
 Analysis is available through Rust, the CLI and the [Java JNI wrapper](android/README.md).
 The scalar C ABI and existing JNI search methods are unchanged.
 
+## Move quality review
+
+Review the position **before** the played move and request all seven lines
+so the move is included. The engine compares its score to the best score
+from the same completed iteration:
+
+```rust
+use renzy_connect_four::{Board, Engine, EngineLimits};
+
+let report = Engine::default()
+    .analyze(&Board::new(), EngineLimits::default(), 7)
+    .unwrap();
+if let Some(review) = report.assess_move(3) {
+    println!("{:?}: loss {}", review.quality, review.score_loss);
+}
+```
+
+Every tied best move is Best. For ordinary heuristic scores, raw score loss
+uses these initial thresholds (engine evaluation units, **not** centipawns):
+
+| Score loss | Quality |
+| ---: | --- |
+| 0 | Best |
+| 1–5 | Excellent |
+| 6–15 | Good |
+| 16–35 | Inaccuracy |
+| 36–75 | Mistake |
+| 76+ | Blunder |
+
+Proven outcome changes take precedence: a proven losing alternative when the
+best line is not a proven loss, or a proven draw instead of a proven win,
+is a Blunder. A missing winning proof with an unknown alternative outcome
+is a Mistake at this depth, not proof that the win is permanently lost.
+When both moves retain the same proven win or loss, mate-distance differences
+of 1–2, 3–4, and 5+ plies are Excellent, Good, and Inaccuracy respectively.
+These labels are heuristic and depth/evaluator dependent; they are not
+calibrated Elo estimates, win probabilities, or perfect-play judgments.
+A depth-zero result or non-returned move has no assessment. The existing
+`analyze` CLI prints the label and raw loss for each line.
+
 ## Native integration
 
 `cargo build --release --lib` builds the Rust library and a native shared
@@ -212,7 +253,7 @@ cargo test
 cargo build --release
 ```
 
-Build 019 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 020 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 

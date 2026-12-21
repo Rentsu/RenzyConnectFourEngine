@@ -39,6 +39,16 @@ jobs:
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniSmoke
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniBookSmoke fallback
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniMultiPvSmoke
+      - name: Verify Build 019 MultiPV compatibility
+        shell: bash
+        run: |
+          baseline=$(mktemp -d)
+          git archive be35895e6755d436f2cd169e8e94e3c8354eea63 | tar -x -C "$baseline"
+          cargo +stable build --release --lib --manifest-path "$baseline/Cargo.toml"
+          java -Xcheck:jni -Djava.library.path="$baseline/target/release" -cp /tmp/renzy-jni JniMultiPvSmoke quality-legacy
+          mkdir -p /tmp/renzy-jni019
+          javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni019 "$baseline/android/java/com/renzy/connectfour/RenzyConnectFourEngine.java" "$baseline/tests/JniMultiPvSmoke.java"
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni019 JniMultiPvSmoke
       - name: Benchmark against Build 009
         shell: bash
         run: |

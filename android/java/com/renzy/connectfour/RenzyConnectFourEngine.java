@@ -37,6 +37,11 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
         UNKNOWN, WIN, DRAW, LOSS
     }
 
+    /** Same-depth engine review; UNKNOWN is reserved for older libraries. */
+    public enum MoveQuality {
+        UNKNOWN, BEST, EXCELLENT, GOOD, INACCURACY, MISTAKE, BLUNDER
+    }
+
     public static final class SearchResult {
         public final int column;
         public final int score;
@@ -63,11 +68,15 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
         public final int score;
         public final Outcome outcome;
         public final int mateDistance;
+        public final MoveQuality quality;
+        public final int scoreLoss;
         private final int[] pv;
 
-        private AnalysisLine(long packed, long low, long high) {
+        private AnalysisLine(long packed, long low, long high, int bestScore) {
             column = (int) (packed & 7L);
             score = (int) (packed >>> 17);
+            scoreLoss = bestScore - score;
+            quality = MoveQuality.values()[(int) ((packed >>> 49) & 7L)];
             outcome = Outcome.values()[(int) ((packed >>> 9) & 3L)];
             mateDistance = (int) ((packed >>> 11) & 63L);
             pv = new int[(int) ((packed >>> 3) & 63L)];
@@ -110,6 +119,22 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
 
         public AnalysisLine getLine(int index) {
             return lines[index];
+        }
+
+        /**
+         * Find a ranked move by zero-based column, or null if not returned.
+         * Request seven lines to assess any legal move.
+         */
+        public AnalysisLine assessMove(int column) {
+            if (column < 0 || column > 6) {
+                throw new IllegalArgumentException("Columns must be 0..6");
+            }
+            for (AnalysisLine line : lines) {
+                if (line.column == column) {
+                    return line;
+                }
+            }
+            return null;
         }
 
         public AnalysisLine[] getLines() {
@@ -179,6 +204,15 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
         }
     }
 
+    /** True if ranked analysis includes native move-quality labels. */
+    public static boolean hasMoveQuality() {
+        try {
+            return nativeHasMultiPv() >= 2;
+        } catch (UnsatisfiedLinkError olderLibrary) {
+            return false;
+        }
+    }
+
     /**
      * Rank 1..7 legal moves, using one shared node/time budget for scoring and
      * PV reconstruction. Lines all have the same completed depth. At depth
@@ -206,11 +240,15 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
         try {
             int count = (int) ((header >>> 11) & 7L);
             AnalysisLine[] lines = new AnalysisLine[count];
+            int bestScore = 0;
             for (int i = 0; i < count; i++) {
                 long packed = readAnalysis(3, i);
                 long low = readAnalysis(4, i);
                 long high = readAnalysis(5, i);
-                lines[i] = new AnalysisLine(packed, low, high);
+                if (i == 0) {
+                    bestScore = (int) (packed >>> 17);
+                }
+                lines[i] = new AnalysisLine(packed, low, high, bestScore);
             }
             return new AnalysisResult(header, readAnalysis(0, 0),
                     readAnalysis(1, 0), readAnalysis(2, 0), lines);

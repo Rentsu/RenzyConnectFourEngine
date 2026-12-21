@@ -2,8 +2,8 @@
 
 use crate::native::decode_history;
 use crate::{
-    AnalysisLine, AnalysisReport, BookMove, Engine, EngineLimits, EngineReport, OpeningBook,
-    SolvedOutcome, StopReason,
+    AnalysisLine, AnalysisReport, BookMove, Engine, EngineLimits, EngineReport, MoveQuality,
+    OpeningBook, SolvedOutcome, StopReason,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -271,13 +271,14 @@ fn pack_analysis_header(report: &AnalysisReport) -> i64 {
         | ((report.lines.len() as i64) << 11)
 }
 
-fn pack_analysis_line(line: &AnalysisLine) -> i64 {
+fn pack_analysis_line(line: &AnalysisLine, quality: MoveQuality) -> i64 {
     let (outcome, distance) = outcome_code(line.solved);
     (line.column as i64)
         | ((line.pv.len() as i64) << 3)
         | (outcome << 9)
         | (i64::from(distance) << 11)
         | (i64::from(line.score as u32) << 17)
+        | ((quality as i64) << 49)
 }
 
 fn pack_pv_word(pv: &[usize], offset: usize) -> i64 {
@@ -295,7 +296,7 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeH
     _env: *mut c_void,
     _class: *mut c_void,
 ) -> i32 {
-    1
+    2
 }
 
 #[no_mangle]
@@ -374,7 +375,9 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeR
                 return -1;
             };
             match field {
-                3 => pack_analysis_line(line),
+                3 => report
+                    .assess_move(line.column)
+                    .map_or(-1, |assessment| pack_analysis_line(line, assessment.quality)),
                 4 => pack_pv_word(&line.pv, 0),
                 _ => pack_pv_word(&line.pv, 21),
             }
@@ -409,11 +412,12 @@ mod tests {
             solved: Some(SolvedOutcome::LossIn(42)),
             pv,
         };
-        let packed = pack_analysis_line(&line);
+        let packed = pack_analysis_line(&line, MoveQuality::Inaccuracy);
         assert_eq!((packed >> 17) as i32, line.score);
         assert_eq!((packed >> 3) & 63, 42);
         assert_eq!((packed >> 9) & 3, 3);
         assert_eq!((packed >> 11) & 63, 42);
+        assert_eq!((packed >> 49) & 7, MoveQuality::Inaccuracy as i64);
 
         for index in 0..42 {
             let word = pack_pv_word(&line.pv, if index < 21 { 0 } else { 21 });
@@ -436,6 +440,7 @@ mod tests {
             )
         };
         assert!(read(handle, 0, 0) > 0);
+        assert_eq!((read(handle, 3, 0) >> 49) & 7, MoveQuality::Best as i64);
         assert_eq!(read(handle, 3, -1), -1);
         assert_eq!(read(handle, 3, 3), -1);
         assert_eq!(read(handle, 6, 0), -1);

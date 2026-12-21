@@ -181,13 +181,16 @@ fn analyze_command(args: impl Iterator<Item = String>) -> ExitCode {
             .iter()
             .map(|&column| char::from(b'1' + column as u8))
             .collect();
+        let assessment = report.assess_move(line.column).expect("ranked move");
         println!(
-            "{}. Column {} | score {} | PV {} | {:?}",
+            "{}. Column {} | score {} | PV {} | {:?} | {:?} (loss {})",
             index + 1,
             line.column + 1,
             line.score,
             pv,
-            line.solved
+            line.solved,
+            assessment.quality,
+            assessment.score_loss
         );
     }
     ExitCode::SUCCESS
@@ -214,7 +217,7 @@ fn play(mode: Mode, book: Option<&OpeningBook>) -> io::Result<()> {
         Mode::Preset(level) => level.limits().cache_entries,
     });
 
-    println!("Renzy Connect Four — Build 019");
+    println!("Renzy Connect Four — Build 020");
     match mode {
         Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
         Mode::Preset(level) => {

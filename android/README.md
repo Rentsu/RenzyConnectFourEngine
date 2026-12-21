@@ -136,3 +136,38 @@ their existing formats. When a compatible older native library is installed,
 hasMultiPv() returns false and analyze() throws UnsupportedOperationException;
 normal search remains available. Renzy Arcade itself is unchanged until the
 updated wrapper and binary are imported and the app calls analyze().
+
+
+## Move quality review (Build 020)
+
+Request all seven lines to evaluate any legal move. Pass the history **before**
+the played move, not after it:
+
+```java
+if (RenzyConnectFourEngine.hasMoveQuality()) {
+    RenzyConnectFourEngine.AnalysisResult review =
+            engine.analyze(history, 8, 100_000, 150, 0, 7);
+    if (review != null) {
+        RenzyConnectFourEngine.AnalysisLine played =
+                review.assessMove(playedColumn);
+        if (played != null) {
+            RenzyConnectFourEngine.MoveQuality quality = played.quality;
+            int loss = played.scoreLoss;
+            // Render the label and score loss on the UI thread.
+        }
+    }
+}
+```
+
+Quality values are BEST, EXCELLENT, GOOD, INACCURACY, MISTAKE and BLUNDER.
+The native engine compares scores from the same completed depth and applies
+mate-aware rules. See the root README for thresholds and limitations.
+Each line includes its quality and raw scoreLoss; no additional search or
+JNI calls are required to review a returned move. An omitted move or
+depth-zero result returns null from assessMove(). An invalid column throws.
+
+Build 019 libraries still provide MultiPV and scoreLoss, but quality is
+UNKNOWN and hasMoveQuality() returns false. Older libraries without MultiPV
+continue to support regular search. The JNI ABI version and old methods
+remain unchanged. These review labels are not calibrated Elo or perfect-play
+judgments, and do not change the normal opponent AI.

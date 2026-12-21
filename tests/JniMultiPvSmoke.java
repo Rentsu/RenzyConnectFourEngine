@@ -2,6 +2,7 @@ import com.renzy.connectfour.RenzyConnectFourEngine;
 import com.renzy.connectfour.RenzyConnectFourEngine.AnalysisLine;
 import com.renzy.connectfour.RenzyConnectFourEngine.AnalysisResult;
 import com.renzy.connectfour.RenzyConnectFourEngine.Outcome;
+import com.renzy.connectfour.RenzyConnectFourEngine.MoveQuality;
 import com.renzy.connectfour.RenzyConnectFourEngine.StopReason;
 
 public final class JniMultiPvSmoke {
@@ -51,6 +52,7 @@ public final class JniMultiPvSmoke {
     public static void main(String[] args) {
         if (args.length > 0 && "legacy".equals(args[0])) {
             check(!RenzyConnectFourEngine.hasMultiPv(), "legacy capability");
+            check(!RenzyConnectFourEngine.hasMoveQuality(), "legacy quality capability");
             try (RenzyConnectFourEngine legacy = new RenzyConnectFourEngine()) {
                 check(legacy.search(new int[0], 2, 10000, -1) != null, "legacy search");
                 try {
@@ -64,7 +66,24 @@ public final class JniMultiPvSmoke {
             return;
         }
 
+        if (args.length > 0 && "quality-legacy".equals(args[0])) {
+            check(RenzyConnectFourEngine.hasMultiPv(), "Build 019 MultiPV capability");
+            check(!RenzyConnectFourEngine.hasMoveQuality(), "Build 019 no quality capability");
+            try (RenzyConnectFourEngine legacy = new RenzyConnectFourEngine()) {
+                AnalysisResult report = legacy.analyze(new int[0], 4, 100000, -1, 0, 7);
+                validate(new int[0], report);
+                for (AnalysisLine line : report.getLines()) {
+                    check(line.quality == MoveQuality.UNKNOWN, "old library label is unknown");
+                    check(line.scoreLoss == report.getLine(0).score - line.score,
+                            "old library score loss");
+                }
+            }
+            System.out.println("JNI Build 019 quality compatibility passed");
+            return;
+        }
+
         check(RenzyConnectFourEngine.hasMultiPv(), "MultiPV capability");
+        check(RenzyConnectFourEngine.hasMoveQuality(), "quality capability");
         RenzyConnectFourEngine engine = new RenzyConnectFourEngine();
         AnalysisResult saved;
         try {
@@ -73,11 +92,21 @@ public final class JniMultiPvSmoke {
             validate(empty, all);
             check(all.completedDepth == 4 && all.getLineCount() == 7, "all root moves");
             check(all.stopReason == StopReason.COMPLETED, "completed search");
+            for (AnalysisLine line : all.getLines()) {
+                check(line.quality != MoveQuality.UNKNOWN, "native quality");
+                check(line.scoreLoss == all.getLine(0).score - line.score, "raw score loss");
+                check(all.assessMove(line.column) == line, "review by column");
+                if (line.scoreLoss == 0) {
+                    check(line.quality == MoveQuality.BEST, "tied best quality");
+                }
+            }
             check(all.getLine(0).score == engine.search(empty, 4, 100000, -1, 0).score,
                     "single-move score parity");
             saved = engine.analyze(empty, 4, 100000, -1, 0, 3);
             validate(empty, saved);
             check(saved.getLineCount() == 3, "top three");
+            int omitted = all.getLine(6).column;
+            check(saved.assessMove(omitted) == null, "omitted move has no review");
             for (int i = 0; i < 3; i++) {
                 check(saved.getLine(i).column == all.getLine(i).column, "same ranked column");
                 check(saved.getLine(i).score == all.getLine(i).score, "same ranked score");
@@ -98,6 +127,7 @@ public final class JniMultiPvSmoke {
                     "mate proof");
             check(win.getLine(0).getPv().length == 1, "terminal PV");
             check(win.getLineCount() == 7, "alternative moves retained");
+            check(win.assessMove(0).quality == MoveQuality.BEST, "winning move quality");
 
             int[] threatened = {1, 0, 2, 0, 1, 0};
             AnalysisResult loss = engine.analyze(threatened, 4, 100000, -1, 0, 7);
@@ -106,10 +136,15 @@ public final class JniMultiPvSmoke {
             check(last.score == -99998 && last.outcome == Outcome.LOSS && last.mateDistance == 2,
                     "signed score and loss distance");
             check(loss.getLine(0).column == 0, "mandatory block");
+            AnalysisResult review = engine.analyze(threatened, 2, 100000, -1, 0, 7);
+            check(review.assessMove(0).quality == MoveQuality.BEST, "best block");
+            check(review.assessMove(1).quality == MoveQuality.BLUNDER, "missed block");
+            check(review.assessMove(1).scoreLoss > 0, "positive loss");
 
             AnalysisResult budget = engine.analyze(winHistory, 8, 0, -1, 0, 3);
             check(budget.getLineCount() == 0 && budget.completedDepth == 0,
                     "budget does not return unscored lines");
+            check(budget.assessMove(0) == null, "unscored fallback has no review");
             check(budget.totalNodes == 0 && budget.fallbackColumn == 0
                     && budget.stopReason == StopReason.NODE_BUDGET, "zero budget fallback");
             AnalysisResult timed = engine.analyze(empty, 8, 100000, 0, 0, 3);
