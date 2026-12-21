@@ -217,14 +217,15 @@ nodes, turns, depth sums, and interrupted searches. The three Arcade profiles
 mirror the app's depth/node/endgame settings, but time limits are deliberately
 disabled for reproducibility; this is not an Android latency benchmark.
 
-A second suite generates 24 unique late-game positions with 6–8 empty cells,
-retaining only positions where some legal moves have different win/draw/loss
-outcomes. An independent exhaustive minimax using the board rules evaluates
-every legal column without engine search, heuristics, or transposition tables.
+A second suite generates 24 unique late-game positions with 10–14 empty cells,
+retaining only positions with no immediate win and at least two safe moves
+with different win/draw/loss outcomes. An independent exhaustive minimax
+using the board rules and its own exact memo evaluates every legal column
+without engine search, evaluation, or search-table reuse.
 Each preset gets a fresh cache per oracle position. The resulting CSV files
 record per-position optimal choices and aggregate accuracy.
 
-CI runs six paired openings per match-up (72 games total) plus 192 oracle
+CI runs 24 paired openings per match-up (288 games total) plus 192 oracle
 searches. Download `renzy-connect-four-strength-report` from the Rust CI
 workflow. The sample is small and internal to this engine: score percentages
 are not Elo ratings, and no strict strength ordering is guaranteed by depth

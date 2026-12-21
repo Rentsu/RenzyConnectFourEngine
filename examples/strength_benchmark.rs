@@ -2,7 +2,7 @@
 //! Wall-clock limits are intentionally disabled for reproducibility.
 
 use renzy_connect_four::{Board, Difficulty, Engine, EngineLimits, Outcome, Player};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
@@ -97,40 +97,66 @@ fn openings(count: usize) -> Vec<(Board, String)> {
     result
 }
 
-// Exhaustive W/D/L minimax without engine evaluation, threat pruning, or table.
-// It uses Board only for legal move generation and terminal game rules.
-fn oracle(board: Board) -> i8 {
+// Exhaustive W/D/L minimax, independent of engine evaluation and pruning.
+// A separate exact memo avoids recomputing identical small endgames.
+fn oracle(board: Board, memo: &mut HashMap<u64, i8>) -> i8 {
     match board.outcome() {
         Outcome::Draw => return 0,
         Outcome::Win(winner) => return if winner == board.turn() { 1 } else { -1 },
         Outcome::Ongoing => {}
     }
+    let key = board.position_key();
+    if let Some(&value) = memo.get(&key) {
+        return value;
+    }
     let mut best = -1;
     for column in board.legal_moves() {
         let mut next = board;
         next.play(column).unwrap();
-        best = best.max(-oracle(next));
+        best = best.max(-oracle(next, memo));
         if best == 1 {
             break;
         }
     }
+    memo.insert(key, best);
     best
 }
 
 fn oracle_moves(board: Board) -> Vec<(usize, i8)> {
+    let mut memo = HashMap::new();
     board
         .legal_moves()
         .into_iter()
         .map(|column| {
             let mut next = board;
             next.play(column).unwrap();
-            (column, -oracle(next))
+            (column, -oracle(next, &mut memo))
         })
         .collect()
 }
 
-// Collect positions where at least one move changes the W/D/L result.
-// Excludes trivial forced choices and positions where every move is equivalent.
+// Exclude immediate wins and obvious forced blocks. Require at least two
+// moves that do not concede an immediate reply win, with different exact W/D/L.
+fn wins_next(board: Board) -> bool {
+    board.legal_moves().into_iter().any(|column| {
+        let mut child = board;
+        child.play(column).unwrap();
+        matches!(child.outcome(), Outcome::Win(_))
+    })
+}
+
+fn safe_moves(board: Board) -> Vec<usize> {
+    board
+        .legal_moves()
+        .into_iter()
+        .filter(|&column| {
+            let mut child = board;
+            child.play(column).unwrap();
+            !wins_next(child)
+        })
+        .collect()
+}
+
 type EndgameCase = (Board, String, Vec<(usize, i8)>);
 
 fn endgames() -> Vec<EndgameCase> {
@@ -138,13 +164,25 @@ fn endgames() -> Vec<EndgameCase> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for attempt in 0..10_000 {
-        let plies = 34 + (attempt % 3) as u8;
+        let plies = 28 + (attempt % 5) as u8;
         if let Some((board, history)) = sample(&mut seed, plies) {
             if !seen.insert(board.canonical_position_key().0) {
                 continue;
             }
+            if wins_next(board) {
+                continue;
+            }
+            let safe = safe_moves(board);
+            if safe.len() < 2 {
+                continue;
+            }
             let moves = oracle_moves(board);
-            if moves.iter().map(|entry| entry.1).min() != moves.iter().map(|entry| entry.1).max() {
+            let safe_values: Vec<_> = moves
+                .iter()
+                .filter(|entry| safe.contains(&entry.0))
+                .map(|entry| entry.1)
+                .collect();
+            if safe_values.iter().min() != safe_values.iter().max() {
                 result.push((board, history, moves));
             }
         }

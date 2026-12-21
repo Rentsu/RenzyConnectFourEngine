@@ -98,7 +98,7 @@ jobs:
           cargo +stable run --quiet --release -- solve 56272437327117111234177626532354 1000000
       - name: Strength and calibration benchmark
         run: |
-          cargo +stable run --quiet --release --example strength_benchmark -- target/strength 6
+          cargo +stable run --quiet --release --example strength_benchmark -- target/strength 24
           python3 - <<'PY'
           import csv
           from pathlib import Path
@@ -108,11 +108,11 @@ jobs:
                   return list(csv.DictReader(f))
           games, matches = rows("games.csv"), rows("matches.csv")
           endgames, summary = rows("endgames.csv"), rows("endgame_summary.csv")
-          assert len(games) == 72 and len(matches) == 6
+          assert len(games) == 288 and len(matches) == 6
           assert len(endgames) == 192 and len(summary) == 8
           for match in matches:
               relevant = [g for g in games if (g["lower"], g["higher"]) == (match["lower"], match["higher"])]
-              assert len(relevant) == 12
+              assert len(relevant) == 48
               for result in ("win", "draw", "loss"):
                   key = {"win": "wins", "draw": "draws", "loss": "losses"}[result]
                   assert int(match[key]) == sum(g["result"] == result for g in relevant)
