@@ -1,5 +1,5 @@
 use renzy_connect_four::{
-    best_move, solve_endgame, Board, Difficulty, Engine, EngineLimits, Outcome, Player, HEIGHT,
+    best_move, solve_endgame, Board, Difficulty, Engine, Outcome, Player, HEIGHT,
     WIDTH,
 };
 use std::io::{self, Write};
@@ -109,7 +109,7 @@ fn play(mode: Mode) -> io::Result<()> {
         Mode::Preset(level) => level.limits().cache_entries,
     });
 
-    println!("Renzy Connect Four — Build 010");
+    println!("Renzy Connect Four — Build 013");
     match mode {
         Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
         Mode::Preset(level) => {
@@ -173,26 +173,9 @@ fn play(mode: Mode) -> io::Result<()> {
                 Mode::Fixed(depth) => {
                     best_move(&board, depth).map(|result| (result, depth, result.nodes))
                 }
-                Mode::Preset(level) => {
-                    let limits = level.limits();
-                    let endgame_empty_cells =
-                        if matches!(level, Difficulty::Expert | Difficulty::Master) {
-                            14
-                        } else {
-                            0
-                        };
-                    engine
-                        .search(
-                            &board,
-                            EngineLimits {
-                                max_depth: limits.max_depth,
-                                node_budget: limits.node_budget,
-                                time_limit: None,
-                                endgame_empty_cells,
-                            },
-                        )
-                        .map(|report| (report.result, report.completed_depth, report.total_nodes))
-                }
+                Mode::Preset(level) => engine
+                    .search(&board, level.engine_limits())
+                    .map(|report| (report.result, report.completed_depth, report.total_nodes)),
             };
 
             if let Some((result, depth, nodes)) = search {

@@ -1,4 +1,4 @@
-use crate::SearchLimits;
+use crate::{EngineLimits, SearchLimits};
 
 /// Deterministic search presets; these are not calibrated ratings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +32,20 @@ impl Difficulty {
             Self::Hard => "Hard",
             Self::Expert => "Expert",
             Self::Master => "Master",
+        }
+    }
+
+    /// The same persistent-session settings used by the terminal game.
+    pub const fn engine_limits(self) -> EngineLimits {
+        let limits = self.limits();
+        EngineLimits {
+            max_depth: limits.max_depth,
+            node_budget: limits.node_budget,
+            time_limit: None,
+            endgame_empty_cells: match self {
+                Self::Expert | Self::Master => 14,
+                _ => 0,
+            },
         }
     }
 

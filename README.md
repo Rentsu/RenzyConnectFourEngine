@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 011
+## Build 013
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -27,6 +27,7 @@ An independent four-in-a-row engine written in Rust.
 - Scalar C ABI and dependency-free Java JNI bridge
 - ARM64-only Android build artifact with 16 KiB ELF alignment checks
 - Five named difficulty levels
+- Seeded paired self-play and independent endgame quality benchmark
 - Human vs. engine terminal game
 - No third-party Rust dependencies
 
@@ -165,7 +166,7 @@ cargo test
 cargo build --release
 ```
 
-Build 011 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 013 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
@@ -201,3 +202,31 @@ println!("{} hits, {} saved searches", result.cache_hits, result.cache_cutoffs);
 ```
 
 The default table has 65,536 entries (about 1 MiB of entry storage). Pass 0 to disable it. Standalone searches recreate the table for every search; reusable sessions keep it between turns.
+
+## Difficulty calibration
+
+```sh
+cargo run --release --example strength_benchmark -- target/strength 12
+```
+
+A fixed seed generates unique, legal, nonterminal openings of 4–8 plies.
+Adjacent CLI and Build 012 Arcade presets play each same opening twice,
+swapping colors. Each player has its own persistent cache, reset between
+games. The report records higher-level wins, draws, losses, score percentage,
+nodes, turns, depth sums, and interrupted searches. The three Arcade profiles
+mirror the app's depth/node/endgame settings, but time limits are deliberately
+disabled for reproducibility; this is not an Android latency benchmark.
+
+A second suite generates 24 unique late-game positions with 6–8 empty cells,
+retaining only positions where some legal moves have different win/draw/loss
+outcomes. An independent exhaustive minimax using the board rules evaluates
+every legal column without engine search, heuristics, or transposition tables.
+Each preset gets a fresh cache per oracle position. The resulting CSV files
+record per-position optimal choices and aggregate accuracy.
+
+CI runs six paired openings per match-up (72 games total) plus 192 oracle
+searches. Download `renzy-connect-four-strength-report` from the Rust CI
+workflow. The sample is small and internal to this engine: score percentages
+are not Elo ratings, and no strict strength ordering is guaranteed by depth
+or node budget. Do not adjust a preset solely on this sample. No preset
+settings or Android JNI interface were changed in this build.

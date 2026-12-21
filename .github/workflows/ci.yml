@@ -96,3 +96,35 @@ jobs:
           cargo +stable run --quiet --release -- solve 5627243732711711123417762653 1000000
           cargo +stable run --quiet --release -- solve 7631331722223152543547244134767166 1000000
           cargo +stable run --quiet --release -- solve 56272437327117111234177626532354 1000000
+      - name: Strength and calibration benchmark
+        run: |
+          cargo +stable run --quiet --release --example strength_benchmark -- target/strength 6
+          python3 - <<'PY'
+          import csv
+          from pathlib import Path
+          root = Path("target/strength")
+          def rows(name):
+              with (root / name).open() as f:
+                  return list(csv.DictReader(f))
+          games, matches = rows("games.csv"), rows("matches.csv")
+          endgames, summary = rows("endgames.csv"), rows("endgame_summary.csv")
+          assert len(games) == 72 and len(matches) == 6
+          assert len(endgames) == 192 and len(summary) == 8
+          for match in matches:
+              relevant = [g for g in games if (g["lower"], g["higher"]) == (match["lower"], match["higher"])]
+              assert len(relevant) == 12
+              for result in ("win", "draw", "loss"):
+                  key = {"win": "wins", "draw": "draws", "loss": "losses"}[result]
+                  assert int(match[key]) == sum(g["result"] == result for g in relevant)
+              for opening in {g["opening"] for g in relevant}:
+                  assert sorted(g["higher_side"] for g in relevant if g["opening"] == opening) == ["Red", "Yellow"]
+          for row in summary:
+              relevant = [e for e in endgames if e["profile"] == row["profile"]]
+              assert len(relevant) == int(row["total"]) == 24
+              assert int(row["optimal"]) == sum(e["optimal_wdl"] == e["chosen_wdl"] for e in relevant)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-strength-report
+          path: target/strength/*.csv
+          if-no-files-found: error
