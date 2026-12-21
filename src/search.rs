@@ -9,6 +9,8 @@ const ORDER: [usize; WIDTH] = [3, 2, 4, 1, 5, 0, 6];
 pub(crate) const WIN: i32 = 100_000;
 const INF: i32 = WIN + 1;
 const ASPIRATION: i32 = 256;
+const WINDOW_STARTS: [(u32, u64); 4] = window_starts();
+#[cfg(test)]
 const WINDOWS: [u64; 69] = windows();
 const BOTTOM: u64 = 0x40810204081;
 const PLAYABLE: u64 = BOTTOM * ((1u64 << HEIGHT) - 1);
@@ -853,42 +855,17 @@ fn evaluate_threats(own: u64, opponent: u64) -> i32 {
             + (bits & (column_mask(1) | column_mask(5))).count_ones() as i32
     };
     let weights = [0, 1, 9, 0, 0];
-    let mut score = positional(own) - positional(opponent)
+    positional(own) - positional(opponent)
         + threat_score(own, empty, legal, next_support)
-        - threat_score(opponent, empty, legal, next_support);
-    for mask in WINDOWS {
-        let a = (own & mask).count_ones() as usize;
-        let b = (opponent & mask).count_ones() as usize;
-        if b == 0 {
-            score += weights[a];
-        }
-        if a == 0 {
-            score -= weights[b];
-        }
-    }
-    score
+        - threat_score(opponent, empty, legal, next_support)
+        + window_score(own, opponent, weights)
 }
 
 fn evaluate_bits(own: u64, opponent: u64) -> i32 {
     let weights = [0, 1, 8, 48, 0];
     let center = ((1u64 << HEIGHT) - 1) << (3 * (HEIGHT + 1));
-    let mut score =
-        3 * ((own & center).count_ones() as i32 - (opponent & center).count_ones() as i32);
-
-    for mask in WINDOWS {
-        let a = (own & mask).count_ones() as usize;
-        let b = (opponent & mask).count_ones() as usize;
-
-        if b == 0 {
-            score += weights[a];
-        }
-
-        if a == 0 {
-            score -= weights[b];
-        }
-    }
-
-    score
+    3 * ((own & center).count_ones() as i32 - (opponent & center).count_ones() as i32)
+        + window_score(own, opponent, weights)
 }
 
 fn threat_score(bits: u64, empty: u64, legal: u64, next_support: u64) -> i32 {
@@ -898,6 +875,63 @@ fn threat_score(bits: u64, empty: u64, legal: u64, next_support: u64) -> i32 {
         + 90 * (wins & legal).count_ones() as i32
 }
 
+/// Bit-sliced sum of the four cells in each parallel window. The low and
+/// high planes encode counts modulo four; zero and four both weigh zero.
+fn window_planes(bits: u64, shift: u32) -> (u64, u64, u64) {
+    let a = bits;
+    let b = bits >> shift;
+    let c = bits >> (2 * shift);
+    let d = bits >> (3 * shift);
+    let ab = a ^ b;
+    let cd = c ^ d;
+    let low = ab ^ cd;
+    let high = (a & b) ^ (c & d) ^ (ab & cd);
+    (low, high, a | b | c | d)
+}
+
+fn count_open_windows(low: u64, high: u64, open: u64, weights: [i32; 5]) -> i32 {
+    weights[1] * (low & !high & open).count_ones() as i32
+        + weights[2] * (!low & high & open).count_ones() as i32
+        + weights[3] * (low & high & open).count_ones() as i32
+}
+
+fn window_score(own: u64, opponent: u64, weights: [i32; 5]) -> i32 {
+    let mut score = 0;
+    for (shift, starts) in WINDOW_STARTS {
+        let (a_low, a_high, a_any) = window_planes(own, shift);
+        let (b_low, b_high, b_any) = window_planes(opponent, shift);
+        score += count_open_windows(a_low, a_high, starts & !b_any, weights)
+            - count_open_windows(b_low, b_high, starts & !a_any, weights);
+    }
+    score
+}
+
+/// Valid start squares for horizontal, vertical and both diagonal windows.
+const fn window_starts() -> [(u32, u64); 4] {
+    let directions = [(1, 0), (0, 1), (1, 1), (1, -1)];
+    let mut starts = [(7, 0), (1, 0), (8, 0), (6, 0)];
+    let mut direction = 0;
+    while direction < 4 {
+        let (dc, dr) = directions[direction];
+        let mut column = 0;
+        while column < WIDTH {
+            let mut row = 0;
+            while row < HEIGHT {
+                let end_c = column as i32 + dc * 3;
+                let end_r = row as i32 + dr * 3;
+                if end_c >= 0 && end_c < WIDTH as i32 && end_r >= 0 && end_r < HEIGHT as i32 {
+                    starts[direction].1 |= 1u64 << (column * (HEIGHT + 1) + row);
+                }
+                row += 1;
+            }
+            column += 1;
+        }
+        direction += 1;
+    }
+    starts
+}
+
+#[cfg(test)]
 const fn windows() -> [u64; 69] {
     let mut masks = [0; 69];
     let directions = [(1, 0), (0, 1), (1, 1), (1, -1)];
@@ -949,6 +983,44 @@ const fn windows() -> [u64; 69] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_window_counts_match_scalar_reference() {
+        let mut seed = 0x15_16_ab_cd_ef_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        assert_eq!(
+            WINDOW_STARTS
+                .iter()
+                .map(|entry| entry.1.count_ones())
+                .sum::<u32>(),
+            69
+        );
+        for _ in 0..20_000 {
+            // Arbitrary disjoint masks exercise all patterns, including
+            // complete fours and non-gravity arrangements.
+            let own = next() & PLAYABLE;
+            let opponent = next() & PLAYABLE & !own;
+            for weights in [[0, 1, 8, 48, 0], [0, 1, 9, 0, 0]] {
+                let mut reference = 0;
+                for mask in WINDOWS {
+                    let a = (own & mask).count_ones() as usize;
+                    let b = (opponent & mask).count_ones() as usize;
+                    if b == 0 {
+                        reference += weights[a];
+                    }
+                    if a == 0 {
+                        reference -= weights[b];
+                    }
+                }
+                assert_eq!(window_score(own, opponent, weights), reference);
+            }
+        }
+    }
 
     #[test]
     fn threat_evaluation_is_symmetric_and_bounded() {

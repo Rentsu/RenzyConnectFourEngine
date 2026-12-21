@@ -35,8 +35,9 @@ jobs:
       - name: Java JNI smoke test
         run: |
           mkdir -p /tmp/renzy-jni
-          javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni android/java/com/renzy/connectfour/RenzyConnectFourEngine.java tests/JniSmoke.java
+          javac --release 8 -Xlint:all -Werror -d /tmp/renzy-jni android/java/com/renzy/connectfour/RenzyConnectFourEngine.java tests/JniSmoke.java tests/JniBookSmoke.java
           java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniSmoke
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniBookSmoke fallback
       - name: Benchmark against Build 009
         shell: bash
         run: |
@@ -163,4 +164,38 @@ jobs:
         with:
           name: renzy-connect-four-opening-book
           path: target/opening/
+          if-no-files-found: error
+      - name: Verify bundled Java JNI book
+        run: |
+          RENZY_C4_BOOK_PATH="$PWD/target/opening/opening-book.bin" cargo +stable build --release --lib
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniSmoke
+          java -Xcheck:jni -Djava.library.path="$PWD/target/release" -cp /tmp/renzy-jni JniBookSmoke book
+      - name: Compare evaluation speed with pinned Build 015
+        shell: bash
+        run: |
+          baseline=$(mktemp -d)
+          git archive aa42849077d48dcd611167adbb1aad7e8ccfe2a0 | tar -x -C "$baseline"
+          cp examples/evaluation_speed.rs "$baseline/examples/"
+          mkdir -p target/speed
+          cargo +stable run --quiet --release --example evaluation_speed --manifest-path "$baseline/Cargo.toml" | tee target/speed/build015.csv
+          cargo +stable run --quiet --release --example evaluation_speed | tee target/speed/build016.csv
+          python3 - <<'PY'
+          import csv, statistics
+          def read(path):
+              with open(path) as f:
+                  return list(csv.DictReader(f))
+          old = read("target/speed/build015.csv")
+          new = read("target/speed/build016.csv")
+          assert len(old) == len(new) == 3
+          assert [(r["nodes"], r["score_checksum"]) for r in old] == [(r["nodes"], r["score_checksum"]) for r in new]
+          a = statistics.median(int(r["micros"]) for r in old)
+          b = statistics.median(int(r["micros"]) for r in new)
+          print(f"Median workload: {a} -> {b} us; {a/b:.2f}x speed ratio (informational)")
+          PY
+          cargo +stable build --release --lib --manifest-path "$baseline/Cargo.toml"
+          java -Xcheck:jni -Djava.library.path="$baseline/target/release" -cp /tmp/renzy-jni JniBookSmoke fallback
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-performance-report
+          path: target/speed/
           if-no-files-found: error

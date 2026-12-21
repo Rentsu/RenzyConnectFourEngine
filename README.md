@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 015
+## Build 016
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -30,6 +30,8 @@ An independent four-in-a-row engine written in Rust.
 - Seeded paired self-play and independent endgame quality benchmark
 - Optional threat-aware leaf evaluation with matched-budget A/B testing
 - Original deterministic opening book generator and compact mirror-aware lookup
+- Bit-parallel window evaluation with equivalent scalar scores
+- Optional embedded opening book for Java JNI
 - Human vs. engine terminal game
 - No third-party Rust dependencies
 
@@ -168,7 +170,7 @@ cargo test
 cargo build --release
 ```
 
-Build 015 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 016 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
@@ -295,6 +297,16 @@ recommended column. Only load trusted books; format validation does not
 authenticate content or prove heuristic scores. The generated book is not
 a perfect-play opening database; depth-limited scores are not solved results.
 
-The Rust library and terminal game support explicit book lookup. Existing JNI,
-C ABI and Renzy Arcade defaults are unchanged; no external book assets or
-third-party datasets are used.
+The Rust library, terminal game and Java JNI support explicit book lookup.
+The ARM64 artifact embeds a generated depth-8 book. Regular JNI search and
+C ABI defaults are unchanged; no external book assets or third-party datasets
+are used. See [Android integration](android/README.md).
+
+## Evaluation performance
+
+The standard and threat-aware evaluators now score the four directions using
+parallel bit planes instead of scanning 69 windows individually. The exact
+window weights, scores and search decisions are unchanged. Tests compare both
+weight sets against the previous scalar implementation over 20,000 disjoint
+bitboard pairs. CI compares the same fixed-depth workload against Build 015;
+the timing report is informational because wall-clock measurements vary.

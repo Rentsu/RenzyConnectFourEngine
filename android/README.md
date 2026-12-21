@@ -58,3 +58,34 @@ See [Android's page-size guidance](https://developer.android.com/guide/practices
 
 The Rust library is also exercised through real JNI on a desktop JVM in CI;
 that does not constitute an Android device runtime test.
+
+## Optional embedded opening book (Build 016)
+
+Android ARM64 artifacts now embed the engine-generated depth-8, five-ply
+opening book in the same shared library. No separate asset or second native
+library is needed. The normal `search()` behavior is unchanged, including
+when using a Build 011 Java wrapper. The newer Java wrapper can opt in:
+
+```java
+RenzyConnectFourEngine.SearchResult result =
+        engine.searchWithBook(history, 8, 40_000, 150);
+if (result != null && result.fromOpeningBook) {
+    // Precomputed recommendation. No live search nodes were visited.
+}
+```
+
+Use `RenzyConnectFourEngine.hasOpeningBook()` to check availability. A missing
+book, older compatible JNI library, mismatched depth, zero search limit, or
+position outside coverage falls back to ordinary search. Book recommendations
+carry offline depth and score, not a live mate proof. On book hits the node
+budget is not consumed; time limits remain cooperative. First access validates
+the embedded data, so call these methods from the game worker thread.
+An offline fixed-depth book can be stronger than budget-limited live search.
+
+For a local build, generate the book first, then pass its absolute path through
+`RENZY_C4_BOOK_PATH` when compiling the shared library. Without the variable
+the library contains no book. The build script copies the file into Cargo's
+output directory, preserving a dependency-free Rust crate.
+
+Renzy Arcade's existing source integration is unchanged until the new wrapper
+and binary are explicitly imported and `searchWithBook` is selected.

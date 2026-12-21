@@ -21,6 +21,8 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup target add --toolchain stable "$TARGET"
+      - name: Generate embedded opening book
+        run: cargo +stable run --quiet --release --example generate_opening_book -- target/opening-book.bin 5 8
       - name: Install Android NDK
         shell: bash
         run: |
@@ -35,12 +37,13 @@ jobs:
           bin="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android23-clang"
           export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
+          export RENZY_C4_BOOK_PATH="$PWD/target/opening-book.bin"
           cargo +stable build --release --lib --target "$TARGET"
           lib="target/$TARGET/release/librenzy_connect_four.so"
           "$bin/llvm-strip" --strip-unneeded "$lib"
           python3 android/check_elf.py "$lib"
           "$bin/llvm-nm" -D --defined-only "$lib" > symbols.txt
-          for method in ApiVersion Create Destroy ClearCache Search; do
+          for method in ApiVersion Create Destroy ClearCache Search HasOpeningBook SearchWithBook; do
             grep -q " Java_com_renzy_connectfour_RenzyConnectFourEngine_native${method}$" symbols.txt
           done
           grep -q ' renzy_c4_best_move$' symbols.txt

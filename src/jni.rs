@@ -1,7 +1,7 @@
 //! Scalar JNI bridge. JNI environment and class pointers are never dereferenced.
 
 use crate::native::decode_history;
-use crate::{Engine, EngineLimits, EngineReport, SolvedOutcome, StopReason};
+use crate::{BookMove, Engine, EngineLimits, EngineReport, OpeningBook, SolvedOutcome, StopReason};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,6 +26,31 @@ fn sessions() -> &'static Mutex<Registry> {
 
 fn lookup(handle: i64) -> Option<Session> {
     sessions().lock().ok()?.engines.get(&handle).cloned()
+}
+
+static OPENING_BOOK: OnceLock<Option<OpeningBook>> = OnceLock::new();
+
+fn opening_book() -> Option<&'static OpeningBook> {
+    OPENING_BOOK
+        .get_or_init(|| {
+            let book = OpeningBook::from_bytes(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/opening-book.bin"
+            )))
+            .ok()?;
+            book.validate_coverage().ok()?;
+            Some(book)
+        })
+        .as_ref()
+}
+
+fn pack_book(hit: BookMove) -> i64 {
+    // The original JNI ABI reserves bits 54 and above. Existing fields keep
+    // their meanings, except that the depth is the offline book depth.
+    (hit.column as i64)
+        | (i64::from(hit.depth) << 3)
+        | (i64::from(hit.score as u32) << 16)
+        | (1 << 54)
 }
 
 fn pack(report: EngineReport) -> i64 {
@@ -121,6 +146,66 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeS
     time_millis: i64,
     endgame_empty_cells: i32,
 ) -> i64 {
+    search_impl(
+        handle,
+        low,
+        high,
+        count,
+        max_depth,
+        node_budget,
+        time_millis,
+        endgame_empty_cells,
+        false,
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeHasOpeningBook(
+    _env: *mut c_void,
+    _class: *mut c_void,
+) -> i32 {
+    i32::from(opening_book().is_some())
+}
+
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeSearchWithBook(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    handle: i64,
+    low: i64,
+    high: i64,
+    count: i32,
+    max_depth: i32,
+    node_budget: i64,
+    time_millis: i64,
+    endgame_empty_cells: i32,
+) -> i64 {
+    search_impl(
+        handle,
+        low,
+        high,
+        count,
+        max_depth,
+        node_budget,
+        time_millis,
+        endgame_empty_cells,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_impl(
+    handle: i64,
+    low: i64,
+    high: i64,
+    count: i32,
+    max_depth: i32,
+    node_budget: i64,
+    time_millis: i64,
+    endgame_empty_cells: i32,
+    use_book: bool,
+) -> i64 {
     if !(0..=42).contains(&count)
         || !(1..=10).contains(&max_depth)
         || node_budget < 0
@@ -138,6 +223,14 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeS
     let Ok(mut engine) = session.lock() else {
         return -1;
     };
+    if use_book && node_budget > 0 && time_millis != 0 {
+        if let Some(hit) = opening_book()
+            .filter(|book| i32::from(book.depth()) == max_depth)
+            .and_then(|book| book.lookup(&board))
+        {
+            return pack_book(hit);
+        }
+    }
     let limits = EngineLimits {
         max_depth: max_depth as u8,
         node_budget: node_budget as u64,

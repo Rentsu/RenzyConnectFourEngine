@@ -44,6 +44,7 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
         public final StopReason stopReason;
         public final Outcome outcome;
         public final int mateDistance;
+        public final boolean fromOpeningBook;
 
         private SearchResult(long packed) {
             column = (int) (packed & 7L);
@@ -52,6 +53,7 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
             outcome = Outcome.values()[(int) ((packed >>> 11) & 3L)];
             score = (int) (packed >>> 16);
             mateDistance = (int) ((packed >>> 48) & 63L);
+            fromOpeningBook = (packed & (1L << 54)) != 0;
         }
     }
 
@@ -62,6 +64,35 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
      */
     public synchronized SearchResult search(int[] history, int maxDepth,
             long nodeBudget, long timeMillis, int endgameEmptyCells) {
+        return searchInternal(history, maxDepth, nodeBudget, timeMillis, endgameEmptyCells, false);
+    }
+
+    /** True when the installed native library contains a validated book. */
+    public static boolean hasOpeningBook() {
+        try {
+            return nativeHasOpeningBook() != 0;
+        } catch (UnsatisfiedLinkError olderLibrary) {
+            return false;
+        }
+    }
+
+    /**
+     * Opt into offline book moves where depth matches the bundled book.
+     * Missing books, book misses and zero search limits use regular search.
+     * Book results contain offline depth and score, not a live proof.
+     */
+    public synchronized SearchResult searchWithBook(int[] history, int maxDepth,
+            long nodeBudget, long timeMillis, int endgameEmptyCells) {
+        return searchInternal(history, maxDepth, nodeBudget, timeMillis, endgameEmptyCells, true);
+    }
+
+    public synchronized SearchResult searchWithBook(int[] history, int maxDepth,
+            long nodeBudget, long timeMillis) {
+        return searchWithBook(history, maxDepth, nodeBudget, timeMillis, DEFAULT_ENDGAME_CELLS);
+    }
+
+    private SearchResult searchInternal(int[] history, int maxDepth,
+            long nodeBudget, long timeMillis, int endgameEmptyCells, boolean useBook) {
         requireOpen();
         if (history == null || history.length > 42
                 || maxDepth < 1 || maxDepth > 10 || nodeBudget < 0
@@ -83,8 +114,11 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
             }
         }
 
-        long packed = nativeSearch(handle, low, high, history.length,
-                maxDepth, nodeBudget, timeMillis, endgameEmptyCells);
+        long packed = useBook && hasOpeningBook()
+                ? nativeSearchWithBook(handle, low, high, history.length,
+                        maxDepth, nodeBudget, timeMillis, endgameEmptyCells)
+                : nativeSearch(handle, low, high, history.length,
+                        maxDepth, nodeBudget, timeMillis, endgameEmptyCells);
         return packed == -1L ? null : new SearchResult(packed);
     }
 
@@ -115,6 +149,10 @@ public final class RenzyConnectFourEngine implements AutoCloseable {
     }
 
     private static native int nativeApiVersion();
+    private static native int nativeHasOpeningBook();
+    private static native long nativeSearchWithBook(long handle, long low, long high,
+            int count, int maxDepth, long nodeBudget, long timeMillis,
+            int endgameEmptyCells);
     private static native long nativeCreate(int cacheEntries);
     private static native void nativeDestroy(long handle);
     private static native int nativeClearCache(long handle);
