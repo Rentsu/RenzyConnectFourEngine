@@ -2,7 +2,7 @@
 
 An independent four-in-a-row engine written in Rust.
 
-## Build 014
+## Build 015
 
 - 64-bit bitboard representation for the standard 7 × 6 board
 - Validated moves, win detection and draws
@@ -29,6 +29,7 @@ An independent four-in-a-row engine written in Rust.
 - Five named difficulty levels
 - Seeded paired self-play and independent endgame quality benchmark
 - Optional threat-aware leaf evaluation with matched-budget A/B testing
+- Original deterministic opening book generator and compact mirror-aware lookup
 - Human vs. engine terminal game
 - No third-party Rust dependencies
 
@@ -167,7 +168,7 @@ cargo test
 cargo build --release
 ```
 
-Build 014 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
+Build 015 is a depth-limited engine, not a perfect solver. The regular engine remains depth-limited. The separate exact solver can prove an outcome across all remaining plies, subject to its node budget. The Java JNI bridge exposes reusable search sessions and their result metadata.
 
 ## Benchmark
 
@@ -258,3 +259,42 @@ suite. It compares identical Arcade depth/node/cache/endgame settings, with
 paired colors and independent sessions. The 288 games and 144 independent
 endgame checks are an internal strength comparison, not Elo or a timing
 benchmark. Time limits are disabled to isolate search quality.
+
+## Opening book
+
+Generate a book containing every legal canonical position up to five plies,
+using the engine's own classic fixed-depth search:
+
+```sh
+cargo run --release --example generate_opening_book -- target/opening-book.bin 5 8
+cargo run --release -- expert --book target/opening-book.bin
+```
+
+The Rust CI workflow also publishes a generated depth-8 book. Book moves
+require zero live search nodes and use a mirror-aware binary search. On a
+miss, normal engine search resumes. The terminal game checks the book's
+depth against the selected depth or named difficulty. Because the book is
+generated with an offline fixed-depth search, a book hit may be stronger
+than the corresponding budget-limited live preset; use it only when desired.
+
+```rust
+use renzy_connect_four::{Board, OpeningBook};
+
+let data = std::fs::read("target/opening-book.bin").unwrap();
+let book = OpeningBook::from_bytes(&data).unwrap();
+book.validate_coverage().unwrap();
+let recommendation = book.lookup(&Board::new());
+```
+
+The binary consists of a 16-byte versioned header and sorted 16-byte records.
+The header stores the number of records, covered plies and classic search
+depth. Records store canonical position key, signed score and zero-based
+column; reserved bytes are zero. The loader checks bounds and structural
+integrity; the coverage validator checks each expected legal position and
+recommended column. Only load trusted books; format validation does not
+authenticate content or prove heuristic scores. The generated book is not
+a perfect-play opening database; depth-limited scores are not solved results.
+
+The Rust library and terminal game support explicit book lookup. Existing JNI,
+C ABI and Renzy Arcade defaults are unchanged; no external book assets or
+third-party datasets are used.

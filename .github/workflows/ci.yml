@@ -150,3 +150,17 @@ jobs:
           name: renzy-connect-four-evaluation-report
           path: target/evaluation/*.csv
           if-no-files-found: error
+      - name: Generate and validate original opening book
+        run: |
+          mkdir -p target/opening
+          cargo +stable run --quiet --release --example generate_opening_book -- target/opening/opening-book.bin 5 8 | tee target/opening/generation.txt
+          cargo +stable run --quiet --release --example generate_opening_book -- target/opening-repeat.bin 5 8
+          cmp target/opening/opening-book.bin target/opening-repeat.bin
+          printf '4\nq\n' | cargo +stable run --quiet --release -- expert --book target/opening/opening-book.bin | tee target/opening/cli-smoke.txt
+          grep -q '0 nodes.*opening book' target/opening/cli-smoke.txt
+          (cd target/opening && sha256sum opening-book.bin > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renzy-connect-four-opening-book
+          path: target/opening/
+          if-no-files-found: error

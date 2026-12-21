@@ -1,5 +1,5 @@
 use renzy_connect_four::{
-    best_move, solve_endgame, Board, Difficulty, Engine, Outcome, Player, HEIGHT, WIDTH,
+    best_move, solve_endgame, Board, Difficulty, Engine, OpeningBook, Outcome, Player, HEIGHT, WIDTH,
 };
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -11,7 +11,7 @@ enum Mode {
 }
 
 const USAGE: &str = concat!(
-    "Usage: renzy-connect-four [depth: 1-10 | easy | normal | hard | expert | master]\n",
+    "Usage: renzy-connect-four [depth: 1-10 | easy | normal | hard | expert | master] [--book PATH]\n",
     "       renzy-connect-four solve <moves 1-7> [node-budget]"
 );
 
@@ -36,12 +36,36 @@ fn main() -> ExitCode {
         None => Mode::Preset(Difficulty::Hard),
     };
 
-    if args.next().is_some() {
-        eprintln!("{USAGE}");
-        return ExitCode::FAILURE;
-    }
+    let book = match args.next().as_deref() {
+        None => None,
+        Some("--book") => {
+            let Some(path) = args.next() else {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            };
+            if args.next().is_some() {
+                eprintln!("{USAGE}");
+                return ExitCode::FAILURE;
+            }
+            let depth = match mode {
+                Mode::Fixed(depth) => depth,
+                Mode::Preset(level) => level.limits().max_depth,
+            };
+            match load_book(&path, depth) {
+                Ok(book) => Some(book),
+                Err(error) => {
+                    eprintln!("Opening book: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+        Some(_) => {
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
 
-    match play(mode) {
+    match play(mode, book.as_ref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("I/O error: {error}");
@@ -100,7 +124,20 @@ fn solve_command(mut args: impl Iterator<Item = String>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn play(mode: Mode) -> io::Result<()> {
+fn load_book(path: &str, depth: u8) -> Result<OpeningBook, Box<dyn std::error::Error>> {
+    let book = OpeningBook::from_bytes(&std::fs::read(path)?)?;
+    book.validate_coverage()?;
+    if book.depth() != depth {
+        return Err(format!(
+            "book depth {} does not match selected depth {depth}",
+            book.depth()
+        )
+        .into());
+    }
+    Ok(book)
+}
+
+fn play(mode: Mode, book: Option<&OpeningBook>) -> io::Result<()> {
     let mut board = Board::new();
     let mut input = String::new();
     let mut engine = Engine::new(match mode {
@@ -108,7 +145,7 @@ fn play(mode: Mode) -> io::Result<()> {
         Mode::Preset(level) => level.limits().cache_entries,
     });
 
-    println!("Renzy Connect Four — Build 013");
+    println!("Renzy Connect Four — Build 015");
     match mode {
         Mode::Fixed(depth) => println!("You: X | Engine: O | Depth: {depth}"),
         Mode::Preset(level) => {
@@ -168,6 +205,16 @@ fn play(mode: Mode) -> io::Result<()> {
                 println!("Column is full. Try another.");
             }
         } else {
+            if let Some(hit) = book.and_then(|book| book.lookup(&board)) {
+                board.play(hit.column).expect("legal book move");
+                println!(
+                    "Engine: column {} | score {} | 0 nodes | depth {} | opening book",
+                    hit.column + 1,
+                    hit.score,
+                    hit.depth
+                );
+                continue;
+            }
             let search = match mode {
                 Mode::Fixed(depth) => {
                     best_move(&board, depth).map(|result| (result, depth, result.nodes))
