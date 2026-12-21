@@ -4,20 +4,28 @@ use crate::native::decode_history;
 use crate::{Engine, EngineLimits, EngineReport, SolvedOutcome, StopReason};
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 type Session = Arc<Mutex<Engine>>;
-static SESSIONS: OnceLock<Mutex<HashMap<i64, Session>>> = OnceLock::new();
-static NEXT_HANDLE: AtomicI64 = AtomicI64::new(1);
+struct Registry {
+    next_handle: i64,
+    engines: HashMap<i64, Session>,
+}
 
-fn sessions() -> &'static Mutex<HashMap<i64, Session>> {
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+static SESSIONS: OnceLock<Mutex<Registry>> = OnceLock::new();
+
+fn sessions() -> &'static Mutex<Registry> {
+    SESSIONS.get_or_init(|| {
+        Mutex::new(Registry {
+            next_handle: 1,
+            engines: HashMap::new(),
+        })
+    })
 }
 
 fn lookup(handle: i64) -> Option<Session> {
-    sessions().lock().ok()?.get(&handle).cloned()
+    sessions().lock().ok()?.engines.get(&handle).cloned()
 }
 
 fn pack(report: EngineReport) -> i64 {
@@ -57,14 +65,15 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeC
     if !(0..=(1 << 20)).contains(&cache_entries) {
         return 0;
     }
-    let next = NEXT_HANDLE.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1));
-    let Ok(handle) = next else {
-        return 0;
-    };
     let Ok(mut registry) = sessions().lock() else {
         return 0;
     };
-    registry.insert(
+    let handle = registry.next_handle;
+    let Some(next) = handle.checked_add(1) else {
+        return 0;
+    };
+    registry.next_handle = next;
+    registry.engines.insert(
         handle,
         Arc::new(Mutex::new(Engine::new(cache_entries as usize))),
     );
@@ -78,7 +87,7 @@ pub extern "system" fn Java_com_renzy_connectfour_RenzyConnectFourEngine_nativeD
     handle: i64,
 ) {
     if let Ok(mut registry) = sessions().lock() {
-        registry.remove(&handle);
+        registry.engines.remove(&handle);
     }
 }
 
