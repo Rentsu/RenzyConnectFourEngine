@@ -115,7 +115,7 @@ if (RenzyConnectFourEngine.hasMultiPv()) {
         for (RenzyConnectFourEngine.AnalysisLine line : analysis.getLines()) {
             int column = line.column;
             int score = line.score;
-            int[] pv = line.getPv(); // Zero-based columns, root move first.
+            int[] pv = line.getPv(); // Zero-based columns, root move  first.
             // Render ranked moves and hints on the UI thread.
         }
         int legalFallback = analysis.fallbackColumn;
